@@ -7,7 +7,7 @@ import { useNow, useStorageStatus, fmtBytes } from './data';
 import { ago } from './time';
 import type { RecorderStatus } from './types';
 
-export function Settings({ uid, member, status }: { uid: string; member: { name: string; email: string }; status: RecorderStatus | null }) {
+export function Settings({ uid, status }: { uid: string; member: { name: string; email: string }; status: RecorderStatus | null }) {
   const now = useNow();
   const support = pushSupport();
   const [prefs, setPrefs] = useState<Prefs | null>(null);
@@ -56,8 +56,7 @@ export function Settings({ uid, member, status }: { uid: string; member: { name:
       </>)}
       <div className="glabel">Account</div>
       <div className="group">
-        <Line k="Name" v={member.name} />
-        <Line k="Email" v={member.email} />
+        <Line k="Signed in" v="Household code" />
         <button className="row-btn danger" onClick={() => signOut(auth)}>Sign out</button>
       </div>
     </div>

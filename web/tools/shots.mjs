@@ -13,9 +13,8 @@ for (let i = 0; i < 60; i++) { try { if ((await fetch(url)).ok) break; } catch {
 try {
   const { page, shot, close } = await openPhone(url, { out });
   await shot('login');
-  await page.getByLabel('Email').fill('alice@example.com');
-  await page.getByLabel('Password').fill('porch-test-1');
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByLabel('Household code').fill('porch-test-1');
+  await page.getByRole('button', { name: 'Open Porch' }).click();
   await page.getByTestId('event-row').nth(2).waitFor({ timeout: 15000 });
   await page.waitForTimeout(1200);
   await shot('activity-recording');

@@ -6,6 +6,7 @@
     "start": "tsx src/main.ts",
     "ring-login": "tsx src/ring-login.ts",
     "invite": "tsx src/invite.ts",
+    "code": "tsx src/code.ts",
     "vapid": "tsx src/vapid.ts",
     "seed": "tsx src/seed-demo.ts",
     "test": "vitest run"

@@ -15,7 +15,7 @@ const store = new Store({ projectId: 'demo-porch', bucket: 'demo-porch.appspot.c
 const auth = getAuth(getApps().find((a) => a.name === 'porch-demo-porch'));
 
 for (const c of ['events', 'status', 'members']) for (const d of (await store.db.collection(c).get()).docs) await store.db.recursiveDelete(d.ref);
-for (const [email, name, member] of [['alice@example.com', 'Alice', true], ['bob@example.com', 'Bob', true], ['stranger@example.com', 'Stranger', false]] as const) {
+for (const [email, name, member] of [['household@krystade-porch.firebaseapp.com', 'Household', true], ['alice@example.com', 'Alice', true], ['bob@example.com', 'Bob', true], ['stranger@example.com', 'Stranger', false]] as const) {
   const u = await auth.getUserByEmail(email).catch(() => auth.createUser({ email, password: 'porch-test-1', displayName: name }));
   await auth.updateUser(u.uid, { password: 'porch-test-1' });
   if (member) await store.db.doc(`members/${u.uid}`).set({ name, email });

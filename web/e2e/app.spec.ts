@@ -4,22 +4,16 @@ import { test, expect, type Page } from '@playwright/test';
 
 test.describe.configure({ mode: 'serial' });
 
-async function login(page: Page, email = 'alice@example.com', password = 'porch-test-1') {
+async function login(page: Page, code = 'porch-test-1') {
   await page.goto('./');
-  await page.getByLabel('Email').fill(email);
-  await page.getByLabel('Password').fill(password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByLabel('Household code').fill(code);
+  await page.getByRole('button', { name: 'Open Porch' }).click();
 }
 
-test('wrong password says so and stays on the login', async ({ page }) => {
-  await login(page, 'alice@example.com', 'nope-nope');
-  await expect(page.getByRole('status')).toHaveText("That email and password don't match.");
-  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
-});
-
-test('a signed-in stranger is told they are not in the household and sees no events', async ({ page }) => {
-  await login(page, 'stranger@example.com');
-  await expect(page.getByRole('heading', { name: 'Not in the household' })).toBeVisible();
+test('a wrong code says so and stays on the code screen', async ({ page }) => {
+  await login(page, 'nope-nope');
+  await expect(page.getByRole('status')).toHaveText("That code isn't right.");
+  await expect(page.getByRole('button', { name: 'Open Porch' })).toBeVisible();
   await expect(page.getByTestId('event-row')).toHaveCount(0);
 });
 
@@ -95,12 +89,12 @@ test('settings shows the recorder and the account; sign out', async ({ page }) =
   await login(page);
   await page.getByRole('button', { name: 'Settings' }).click();
   await expect(page.getByText('Battery Doorbell Plus')).toBeVisible();
-  await expect(page.getByText('alice@example.com')).toBeVisible();
+  await expect(page.getByText('Household code')).toBeVisible();
   await expect(page.getByText('1.2 GB of 3.0 GB')).toBeVisible();
   await expect(page.getByText('41 MB of 1.0 GB')).toBeVisible();
   await expect(page.getByRole('switch', { name: /Rings/ })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
-  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open Porch' })).toBeVisible();
 });
 
 test('a recorder that stopped checking in shows the offline banner', async ({ page, request }) => {

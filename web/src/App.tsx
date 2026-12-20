@@ -26,7 +26,7 @@ export function App() {
   if (!member) return (
     <div className="center-card">
       <h1>Not in the household</h1>
-      <p>{user.email} isn't on Porch's list. Ask whoever set up Porch to invite this email.</p>
+      <p>{user.email} isn't on Porch's list.</p>
       <button className="btn" onClick={() => signOut(auth)}>Sign out</button>
     </div>
   );

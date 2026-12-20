@@ -108,3 +108,4 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .meter i { display:block; height:100%; background:var(--motion); border-radius:3px; }
 .meter i.hot { background:var(--live); }
 .bar-line .v { font-size:13px; white-space:nowrap; }
+.hint { text-align:center; color:var(--ter); font-size:13px; }
