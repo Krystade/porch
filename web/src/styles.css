@@ -92,3 +92,7 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .note { padding:12px 16px; font-size:13px; color:var(--sec); }
 .row-btn { width:100%; padding:13px 16px; text-align:left; font-size:16px; }
 .row-btn.danger { color:var(--live); }
+
+/* iOS 26 blurs the top of a home-screen app unless a solid bar sits there: page titles stick, the login gets a strip. */
+.page h1.big { position:sticky; top:0; background:#000; z-index:5; padding-top:calc(var(--top) + 6px); margin-top:calc(-1 * var(--top) - 6px); }
+.capbar { position:fixed; top:0; left:0; right:0; height:calc(var(--top) + 10px); background:#000; z-index:20; }

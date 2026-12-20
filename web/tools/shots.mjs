@@ -5,7 +5,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 const { openPhone } = await import(pathToFileURL(process.env.PHONE_SIM ?? join(homedir(), '.claude/skills/phone-sim/phone.mjs')).href);
 const out = '../docs/shots';
-const vite = spawn('npx', ['vite', '--host', '127.0.0.1'], { env: { ...process.env, VITE_EMU: '1' }, shell: true, windowsHide: true });
+import { createRequire } from 'node:module';
+const viteBin = join(createRequire(import.meta.url).resolve('vite/package.json'), '..', 'bin', 'vite.js');
+const vite = spawn(process.execPath, [viteBin, '--host', '127.0.0.1'], { env: { ...process.env, VITE_EMU: '1' }, windowsHide: true });
 const url = 'http://127.0.0.1:5291/porch/';
 for (let i = 0; i < 60; i++) { try { if ((await fetch(url)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 500)); }
 try {
@@ -32,4 +34,4 @@ try {
   await page.waitForTimeout(500);
   await shot('live');
   await close();
-} finally { vite.kill(); spawn('taskkill', ['/pid', String(vite.pid), '/T', '/F'], { windowsHide: true }); }
+} finally { vite.kill(); }

@@ -24,7 +24,7 @@ async function main() {
     await store.heartbeat({ cameras, pid: process.pid, startedAt });
   };
   const startedAt = Date.now();
-  await beat(cams);
+  await beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`));   // past this point nothing may throw: a retry would attach twice
   setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
   const clean = () => store.cleanup(cfg.retentionDays ?? 30).then((n) => n && log(`cleanup removed ${n} old event(s)`)).catch((e) => log(`cleanup failed: ${e.message}`));
   await clean();
@@ -33,4 +33,13 @@ async function main() {
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
 }
 
-main().catch((e) => { log(`recorder stopped: ${e.stack ?? e}`); process.exit(1); });
+// Task Scheduler doesn't restart a process that exits with an error code, so startup failures (no internet at logon,
+// Ring briefly down) retry here: 1 min, doubling to 30 min.
+async function run(delay = 60_000) {
+  try { await main(); }
+  catch (e) {
+    log(`recorder could not start: ${(e as Error).stack ?? e}; retrying in ${delay / 60_000} min`);
+    setTimeout(() => run(Math.min(delay * 2, 30 * 60_000)), delay);
+  }
+}
+run();
