@@ -1,0 +1,36 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Porch · activity screen</title><style>
+:root { color-scheme: dark; } * { box-sizing: border-box; }
+body { margin: 0; background: #1c1c1e; color: #D7DEE8; font: 14px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+.doc { padding: 28px 24px 48px; }
+h1 { font: 600 26px "Segoe UI Variable Display","Segoe UI",sans-serif; color: #F1F4F8; margin: 0 0 6px; }
+.lede { color: #8A96A8; margin: 0 0 22px; max-width: 1100px; }
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 28px; align-items: start; }
+.opt { background: #0A0E12; border-radius: 12px; padding: 18px; }
+.opt h2 { margin: 0 0 8px; font: 700 30px "Segoe UI Variable Display","Segoe UI",sans-serif; color: #F1F4F8; }
+.opt h2 em { font-style: normal; color: #4DA6FF; margin-right: 12px; }
+.pitch { margin: 0 0 6px; } .trade { margin: 0; color: #8A96A8; font-size: 13px; }
+.lbl { font: 600 10.5px sans-serif; letter-spacing: .12em; text-transform: uppercase; color: #5A6678; margin: 16px 0 6px; }
+a.shot { display: block; border: 1px solid #26303C; border-radius: 8px; overflow: hidden; margin-bottom: 8px; }
+a.shot img { display: block; width: 100%; height: auto; }
+.pick { color: #30D158; font: 600 12px sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+@media (max-width: 700px) { .doc { padding: 18px 14px 40px; } .grid { grid-template-columns: 1fr; gap: 20px; } .opt h2 { font-size: 24px; } }
+</style></head><body><div class="doc">
+<h1>Porch — the Activity screen</h1>
+<p class="lede">What you and your roommates see when you open the app. Each option shows a normal afternoon and the bad case: the PC recorder is off, so a ring wasn't saved. Snapshots are drawn placeholders, not real footage.</p>
+<div class="grid">
+  <div class="opt"><h2><em>A</em>Big-picture feed</h2>
+    <p class="pitch">Full-width snapshot per visit, newest first, filter by Rings / Motion / People. Tap a picture to play it.</p>
+    <p class="trade">Easiest to scan for who came by; only about 2 visits fit on screen.</p>
+    <div class="lbl">Normal</div><a class="shot" href="a.png"><img src="a.png"></a>
+    <div class="lbl">Recorder offline</div><a class="shot" href="a-edge.png"><img src="a-edge.png"></a></div>
+  <div class="opt"><h2><em>B</em>Player + day strip</h2><div class="pick">My pick</div>
+    <p class="pitch">The latest clip is already loaded at the top. A 24-hour strip shows when things happened, and tapping a row plays it right there.</p>
+    <p class="trade">Fewest taps to see a visit; 5–6 visits fit under the player. The strip is new to learn.</p>
+    <div class="lbl">Normal</div><a class="shot" href="b.png"><img src="b.png"></a>
+    <div class="lbl">Recorder offline</div><a class="shot" href="b-edge.png"><img src="b-edge.png"></a></div>
+  <div class="opt"><h2><em>C</em>Today summary + list</h2>
+    <p class="pitch">Counts for the day (rings, motion, packages) with an hourly chart, then an iOS-style list. Tap a row to open the player.</p>
+    <p class="trade">Best at a glance and for stats; one extra tap to watch anything.</p>
+    <div class="lbl">Normal</div><a class="shot" href="c.png"><img src="c.png"></a>
+    <div class="lbl">Recorder offline</div><a class="shot" href="c-edge.png"><img src="c-edge.png"></a></div>
+</div></div></body></html>

@@ -1,0 +1,11 @@
+rules_version = '2';
+// Clips and snapshots: members read, nobody writes from a client (the PC uploads with the Admin SDK).
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /events/{id}/{file} {
+      allow read: if request.auth != null
+        && firestore.exists(/databases/(default)/documents/members/$(request.auth.uid));
+      allow write: if false;
+    }
+  }
+}

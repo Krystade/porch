@@ -1,0 +1,90 @@
+// Against the seeded emulators (recorder/src/seed-demo.ts): 3 events today (ready ring, ready motion, recording),
+// 2 yesterday (ready ring, failed motion). Synthetic data only. Serial: the last test changes the recorder status.
+import { test, expect, type Page } from '@playwright/test';
+
+test.describe.configure({ mode: 'serial' });
+
+async function login(page: Page, email = 'alice@example.com', password = 'porch-test-1') {
+  await page.goto('./');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+}
+
+test('wrong password says so and stays on the login', async ({ page }) => {
+  await login(page, 'alice@example.com', 'nope-nope');
+  await expect(page.getByRole('status')).toHaveText("That email and password don't match.");
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+});
+
+test('a signed-in stranger is told they are not in the household and sees no events', async ({ page }) => {
+  await login(page, 'stranger@example.com');
+  await expect(page.getByRole('heading', { name: 'Not in the household' })).toBeVisible();
+  await expect(page.getByTestId('event-row')).toHaveCount(0);
+});
+
+test("today's visits: newest first, the recording one on top shows it is still recording", async ({ page }) => {
+  await login(page);
+  await expect(page.getByTestId('day-title')).toHaveText(/^Today, /);
+  const rows = page.getByTestId('event-row');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toContainText('Recording…');
+  await expect(rows.nth(1)).toContainText('Motion');
+  await expect(rows.nth(1)).toContainText('Package');
+  await expect(rows.nth(2)).toContainText('Ring');
+  await expect(page.getByTestId('player')).toContainText('Recording — plays when saved');
+  await expect(page.getByTestId('recorder-state')).toHaveText('Recorder on · Battery 82%');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('tapping a saved visit loads its clip in the player', async ({ page }) => {
+  await login(page);
+  await page.getByTestId('event-row').nth(2).click();
+  const video = page.getByTestId('clip');
+  await expect(video).toHaveAttribute('src', /clip\.mp4/);
+  await expect(video).toHaveAttribute('poster', /snapshot\.jpg/);
+  const res = await page.request.get((await video.getAttribute('src'))!);   // the emulator really serves the file
+  expect(res.status()).toBe(200);
+  expect((await res.body()).subarray(4, 8).toString()).toBe('ftyp');
+});
+
+test('yesterday: day nav steps back, a failed clip says why', async ({ page }) => {
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await expect(page.locator('.daynav button').last()).toBeDisabled();
+  await page.locator('.daynav button').first().click();
+  await expect(page.getByTestId('day-title')).toHaveText(/^Yesterday, /);
+  await expect(page.getByTestId('event-row')).toHaveCount(2);
+  await page.getByTestId('event-row').first().click();
+  await expect(page.getByTestId('player')).toContainText("Clip didn't save: stream did not start");
+  await expect(page.locator('.daynav button').last()).toBeEnabled();
+});
+
+test('a tick on the day strip selects that visit', async ({ page }) => {
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await page.locator('.lane .tick.ring').click();
+  await expect(page.getByTestId('event-row').nth(2)).toHaveClass(/sel/);
+  await expect(page.getByTestId('clip')).toHaveAttribute('src', /clip\.mp4/);
+});
+
+test('settings shows the recorder and the account; sign out', async ({ page }) => {
+  await login(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByText('Battery Doorbell Plus')).toBeVisible();
+  await expect(page.getByText('alice@example.com')).toBeVisible();
+  await expect(page.getByRole('switch', { name: /Rings/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+});
+
+test('a recorder that stopped checking in shows the offline banner', async ({ page, request }) => {
+  // Rules forbid clients writing status; the emulator's owner token bypasses them (test-only).
+  const at = Date.now() - 47 * 60_000;
+  const r = await request.patch('http://127.0.0.1:8180/v1/projects/demo-porch/databases/(default)/documents/status/recorder?updateMask.fieldPaths=at',
+    { headers: { Authorization: 'Bearer owner' }, data: { fields: { at: { integerValue: String(at) } } } });
+  expect(r.ok()).toBe(true);
+  await login(page);
+  await expect(page.getByRole('alert')).toContainText('PC recorder offline since');
+  await expect(page.getByTestId('recorder-state')).toHaveText('Recorder offline');
+});

@@ -1,0 +1,51 @@
+// Emulator-only demo data for e2e tests and renders: two members, a stranger, synthetic events with real (fake-camera) files.
+// Usage: npm -w recorder run seed -- [fresh|stale]
+import { getAuth } from 'firebase-admin/auth';
+import { getApps } from 'firebase-admin/app';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from './store.ts';
+import { FakeCamera } from './fake.ts';
+import { eventId } from './pipeline.ts';
+
+if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST) throw new Error('seed is emulator-only');
+const mode = process.argv[2] ?? 'fresh';
+const store = new Store({ projectId: 'demo-porch', bucket: 'demo-porch.appspot.com' });
+const auth = getAuth(getApps().find((a) => a.name === 'porch-demo-porch'));
+
+for (const c of ['events', 'status', 'members']) for (const d of (await store.db.collection(c).get()).docs) await store.db.recursiveDelete(d.ref);
+for (const [email, name, member] of [['alice@example.com', 'Alice', true], ['bob@example.com', 'Bob', true], ['stranger@example.com', 'Stranger', false]] as const) {
+  const u = await auth.getUserByEmail(email).catch(() => auth.createUser({ email, password: 'porch-test-1', displayName: name }));
+  await auth.updateUser(u.uid, { password: 'porch-test-1' });
+  if (member) await store.db.doc(`members/${u.uid}`).set({ name, email });
+}
+
+const cam = new FakeCamera();
+const dir = mkdtempSync(join(tmpdir(), 'porch-seed-'));
+const clipFile = join(dir, 'c.mp4');
+await cam.record(clipFile, 3);
+const snap = await cam.snapshot();
+
+const now = Date.now();
+const today = new Date(now); today.setHours(0, 0, 0, 0);
+// Today's events sit at fixed fractions of the day so far (always today, always in the past); yesterday's at fixed times.
+const sofar = (f: number) => today.getTime() + Math.floor((now - 60_000 - today.getTime()) * f);
+const yday = (h: number, m: number) => { const d = new Date(today); d.setDate(d.getDate() - 1); d.setHours(h, m); return d.getTime(); };
+const evs = [
+  { kind: 'ring', at: sofar(0.3), status: 'ready', tags: ['person'] },
+  { kind: 'motion', at: sofar(0.7), status: 'ready', tags: ['package'] },
+  { kind: 'motion', at: now - 20_000, status: 'recording', tags: [] },
+  { kind: 'ring', at: yday(18, 15), status: 'ready', tags: ['person'] },
+  { kind: 'motion', at: yday(20, 52), status: 'failed', tags: [], error: 'stream did not start' },
+] as const;
+for (const e of evs) {
+  const id = eventId(e.at, 'fake-1');
+  const snapshot = await store.upload(`events/${id}/snapshot.jpg`, snap, 'image/jpeg');
+  const clip = e.status === 'ready' ? await store.upload(`events/${id}/clip.mp4`, clipFile, 'video/mp4') : null;
+  await store.createEvent(id, { kind: e.kind, at: e.at, camera: 'Front Door', cameraId: 'fake-1', status: e.status, tags: [...e.tags], snapshot, clip,
+    ...(e.status === 'ready' ? { durationS: 30 } : {}), ...('error' in e ? { error: e.error } : {}) });
+}
+await store.db.doc('status/recorder').set({ at: mode === 'stale' ? now - 47 * 60_000 : now, cameras: [{ id: 'fake-1', name: 'Front Door', model: 'Battery Doorbell Plus', battery: 82, wifi: -52, wired: false }] });
+console.log(`seeded ${evs.length} events (${mode})`);
+process.exit(0);

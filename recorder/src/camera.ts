@@ -1,0 +1,13 @@
+// The Ring side behind one small interface, so the pipeline can be tested with a fake camera.
+export type EventKind = 'ring' | 'motion';
+export interface CameraEvent { kind: EventKind; at: number; ringId?: string; snapshotUuid?: string; person?: boolean }
+export interface CameraHealth { model?: string; battery?: number | null; wifi?: number | null; wired?: boolean }
+export interface CameraSource {
+  id: string;
+  name: string;
+  onEvent(cb: (e: CameraEvent) => void): void;
+  snapshot(e?: CameraEvent): Promise<Buffer | null>;
+  /** Records `seconds` of video + audio into an mp4 at `file`. */
+  record(file: string, seconds: number): Promise<void>;
+  health(): Promise<CameraHealth>;
+}

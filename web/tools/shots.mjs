@@ -1,0 +1,35 @@
+// Phone renders of the real app on seeded emulators: `npm run shots` from the repo root. Writes docs/shots/*.png.
+import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+const { openPhone } = await import(pathToFileURL(process.env.PHONE_SIM ?? join(homedir(), '.claude/skills/phone-sim/phone.mjs')).href);
+const out = '../docs/shots';
+const vite = spawn('npx', ['vite', '--host', '127.0.0.1'], { env: { ...process.env, VITE_EMU: '1' }, shell: true, windowsHide: true });
+const url = 'http://127.0.0.1:5291/porch/';
+for (let i = 0; i < 60; i++) { try { if ((await fetch(url)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 500)); }
+try {
+  const { page, shot, close } = await openPhone(url, { out });
+  await shot('login');
+  await page.getByLabel('Email').fill('alice@example.com');
+  await page.getByLabel('Password').fill('porch-test-1');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByTestId('event-row').nth(2).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(1200);
+  await shot('activity-recording');
+  await page.getByTestId('event-row').nth(2).click();
+  await page.getByTestId('clip').waitFor();
+  await page.waitForTimeout(1500);
+  await shot('activity-clip');
+  await page.locator('.daynav button').first().click();
+  await page.getByTestId('event-row').first().click();
+  await page.waitForTimeout(1200);
+  await shot('activity-yesterday-failed');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.waitForTimeout(800);
+  await shot('settings');
+  await page.getByRole('button', { name: 'Live' }).click();
+  await page.waitForTimeout(500);
+  await shot('live');
+  await close();
+} finally { vite.kill(); spawn('taskkill', ['/pid', String(vite.pid), '/T', '/F'], { windowsHide: true }); }

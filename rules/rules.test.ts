@@ -1,0 +1,88 @@
+// Firestore + Storage rules against the emulators (npm run test:rules). Synthetic data only.
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
+import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
+import { doc, getDoc, setDoc, deleteDoc, collection, getDocs } from 'firebase/firestore';
+import { ref, getBytes, uploadBytes } from 'firebase/storage';
+
+let env: RulesTestEnvironment;
+const sub = { endpoint: 'https://web.push.apple.com/abc', keys: { p256dh: 'x', auth: 'y' } };
+
+beforeAll(async () => {
+  env = await initializeTestEnvironment({
+    projectId: 'demo-porch',
+    firestore: { rules: readFileSync('firestore.rules', 'utf8'), host: '127.0.0.1', port: 8180 },
+    storage: { rules: readFileSync('storage.rules', 'utf8'), host: '127.0.0.1', port: 9219 },
+  });
+});
+afterAll(async () => { await env.cleanup(); });
+beforeEach(async () => {
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'members/alice'), { name: 'Alice', email: 'a@example.com' });
+    await setDoc(doc(db, 'members/bob'), { name: 'Bob', email: 'b@example.com' });
+    await setDoc(doc(db, 'members/bob/devices/d1'), { subscription: sub, rings: true, motion: false });
+    await setDoc(doc(db, 'events/e1'), { kind: 'ring', at: 1, status: 'ready' });
+    await setDoc(doc(db, 'status/recorder'), { at: 1 });
+    await uploadBytes(ref(ctx.storage(), 'events/e1/snapshot.jpg'), new Uint8Array([1, 2, 3]));
+  });
+});
+
+const as = (uid: string | null) => (uid ? env.authenticatedContext(uid) : env.unauthenticatedContext());
+
+describe('firestore', () => {
+  it('members read events and status', async () => {
+    const db = as('alice').firestore();
+    await assertSucceeds(getDoc(doc(db, 'events/e1')));
+    await assertSucceeds(getDocs(collection(db, 'events')));
+    await assertSucceeds(getDoc(doc(db, 'status/recorder')));
+  });
+  it('a signed-in stranger and a signed-out visitor read nothing', async () => {
+    for (const ctx of [as('mallory'), as(null)]) {
+      const db = ctx.firestore();
+      await assertFails(getDoc(doc(db, 'events/e1')));
+      await assertFails(getDoc(doc(db, 'status/recorder')));
+      await assertFails(getDoc(doc(db, 'members/alice')));
+    }
+  });
+  it('nobody writes events, status or members from a client', async () => {
+    const db = as('alice').firestore();
+    await assertFails(setDoc(doc(db, 'events/e2'), { kind: 'ring' }));
+    await assertFails(setDoc(doc(db, 'events/e1'), { kind: 'motion' }, { merge: true }));
+    await assertFails(deleteDoc(doc(db, 'events/e1')));
+    await assertFails(setDoc(doc(db, 'status/recorder'), { at: 2 }));
+    await assertFails(setDoc(doc(db, 'members/alice'), { name: 'X' }));
+    await assertFails(setDoc(doc(as('mallory').firestore(), 'members/mallory'), { name: 'M' }));
+  });
+  it('a member writes, reads and deletes only their own devices', async () => {
+    const db = as('alice').firestore();
+    await assertSucceeds(setDoc(doc(db, 'members/alice/devices/p'), { subscription: sub, rings: true, motion: true, ua: 'iPhone', updatedAt: 1 }));
+    await assertSucceeds(getDoc(doc(db, 'members/alice/devices/p')));
+    await assertSucceeds(deleteDoc(doc(db, 'members/alice/devices/p')));
+    await assertFails(getDoc(doc(db, 'members/bob/devices/d1')));
+    await assertFails(setDoc(doc(db, 'members/bob/devices/d1'), { subscription: sub, rings: false, motion: false }));
+    await assertFails(deleteDoc(doc(db, 'members/bob/devices/d1')));
+  });
+  it('a device must look like a push subscription', async () => {
+    const db = as('alice').firestore();
+    await assertFails(setDoc(doc(db, 'members/alice/devices/p'), { subscription: sub, rings: 'yes', motion: true }));
+    await assertFails(setDoc(doc(db, 'members/alice/devices/p'), { subscription: sub, rings: true, motion: true, admin: true }));
+    await assertFails(setDoc(doc(db, 'members/alice/devices/p'), { subscription: { endpoint: 'http://evil' }, rings: true, motion: true }));
+    await assertFails(setDoc(doc(as('mallory').firestore(), 'members/mallory/devices/p'), { subscription: sub, rings: true, motion: true }));
+  });
+});
+
+describe('storage', () => {
+  it('members read clips and snapshots', async () => {
+    await assertSucceeds(getBytes(ref(as('alice').storage(), 'events/e1/snapshot.jpg')));
+  });
+  it('strangers and visitors cannot read them', async () => {
+    await assertFails(getBytes(ref(as('mallory').storage(), 'events/e1/snapshot.jpg')));
+    await assertFails(getBytes(ref(as(null).storage(), 'events/e1/snapshot.jpg')));
+  });
+  it('nobody uploads from a client', async () => {
+    await assertFails(uploadBytes(ref(as('alice').storage(), 'events/e1/clip.mp4'), new Uint8Array([1])));
+    await assertFails(uploadBytes(ref(as('alice').storage(), 'other/x.bin'), new Uint8Array([1])));
+  });
+});

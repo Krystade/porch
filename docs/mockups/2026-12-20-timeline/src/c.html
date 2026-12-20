@@ -1,0 +1,194 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Porch mock</title>
+<style>
+:root { color-scheme: dark; --bg:#000; --card:#1C1C1E; --card2:#2C2C2E; --sep:#38383A; --label:#F2F2F7; --sec:#8E8E93; --ter:#636366;
+  --ring:#FFB340; --motion:#5AC8FA; --live:#FF453A; --ok:#30D158; --tint:#FFB340; }
+* { box-sizing:border-box; margin:0; padding:0; }
+html,body { background:var(--bg); color:var(--label); font:15px/1.35 -apple-system,"SF Pro Text","Segoe UI",system-ui,sans-serif; -webkit-font-smoothing:antialiased; }
+body { padding-top:env(safe-area-inset-top); padding-bottom:calc(env(safe-area-inset-bottom) + 50px); min-height:100vh; }
+.snap { display:block; width:100%; aspect-ratio:16/9; border-radius:10px; overflow:hidden; background:#222; }
+.snap svg { display:block; width:100%; height:100%; }
+.dot { width:8px; height:8px; border-radius:50%; display:inline-block; flex:none; }
+.dot.ring { background:var(--ring); } .dot.motion { background:var(--motion); }
+.tabbar { position:fixed; left:0; right:0; bottom:0; padding-bottom:env(safe-area-inset-bottom); background:rgba(22,22,24,.94); border-top:.5px solid var(--sep); display:flex; }
+.tabbar div { flex:1; text-align:center; padding:7px 0 2px; font-size:10px; color:var(--ter); font-weight:500; }
+.tabbar div.on { color:var(--tint); }
+.tabbar svg { display:block; margin:0 auto 2px; width:26px; height:24px; }
+.banner { margin:8px 16px 4px; padding:10px 12px; border-radius:10px; background:#3A1D1B; color:#FFB4AB; font-size:13px; display:flex; gap:9px; align-items:flex-start; }
+.banner b { color:#FFD9D4; font-weight:600; }
+.spin { width:14px; height:14px; border:2px solid rgba(255,255,255,.25); border-top-color:#fff; border-radius:50%; display:inline-block; }
+.chip { font-size:11px; font-weight:600; padding:2px 7px; border-radius:6px; background:var(--card2); color:#C7C7CC; }
+.chip.person { background:#1F3348; color:#9FD3FF; } .chip.package { background:#3B2E17; color:#FFD48A; }
+.recbadge { position:absolute; left:8px; top:8px; background:rgba(0,0,0,.6); color:#fff; font-size:11px; font-weight:600; padding:3px 8px; border-radius:6px; display:flex; gap:6px; align-items:center; }
+.recbadge i { width:7px; height:7px; border-radius:50%; background:var(--live); display:inline-block; }
+
+.a-head,.c-head { position:sticky; top:0; background:#000; z-index:3; }
+/* A feed */
+.a-head { padding:6px 16px 8px; display:flex; align-items:flex-end; justify-content:space-between; }
+.a-head h1 { font-size:32px; font-weight:700; letter-spacing:.2px; }
+.a-head .st { font-size:13px; color:var(--sec); margin-top:2px; display:flex; gap:6px; align-items:center; }
+.livebtn { background:var(--live); color:#fff; font-weight:700; font-size:14px; border-radius:18px; padding:7px 14px; display:flex; gap:6px; align-items:center; }
+.livebtn i { width:7px; height:7px; border-radius:50%; background:#fff; display:inline-block; }
+.seg { margin:4px 16px 10px; background:#1C1C1E; border-radius:9px; padding:2px; display:flex; }
+.seg div { flex:1; text-align:center; font-size:13px; font-weight:600; padding:6px 0; border-radius:7px; color:#C7C7CC; }
+.seg div.on { background:#636366; color:#fff; }
+.day { font-size:20px; font-weight:700; padding:12px 16px 8px; }
+.day small { font-size:13px; color:var(--sec); font-weight:500; margin-left:6px; }
+.fcard { margin:0 16px 14px; }
+.fcard .wrap { position:relative; }
+.fcard .meta { display:flex; align-items:center; gap:8px; padding:8px 2px 0; }
+.fcard .meta .t { font-weight:600; } .fcard .meta .r { margin-left:auto; color:var(--sec); font-size:13px; }
+.fcard .dur { position:absolute; right:8px; bottom:8px; background:rgba(0,0,0,.6); color:#fff; font-size:11px; font-weight:600; padding:2px 6px; border-radius:5px; }
+
+/* B player + strip */
+.b-top { position:sticky; top:0; background:#000; z-index:2; padding-top:env(safe-area-inset-top); margin-top:calc(-1 * env(safe-area-inset-top)); }
+.b-bar { display:flex; align-items:center; padding:6px 16px 8px; gap:10px; }
+.b-bar h1 { font-size:22px; font-weight:700; } .b-bar .st { font-size:12px; color:var(--sec); display:flex; gap:5px; align-items:center; }
+.b-bar .livebtn { margin-left:auto; padding:6px 12px; font-size:13px; }
+.player { position:relative; }
+.player .snap { border-radius:0; }
+.ctrl { position:absolute; left:0; right:0; bottom:0; padding:22px 12px 8px; background:linear-gradient(transparent, rgba(0,0,0,.75)); display:flex; align-items:center; gap:10px; font-size:12px; color:#fff; font-variant-numeric:tabular-nums; }
+.ctrl .play { width:28px; height:28px; border-radius:50%; background:rgba(255,255,255,.2); display:flex; align-items:center; justify-content:center; }
+.ctrl .track { flex:1; height:3px; border-radius:2px; background:rgba(255,255,255,.3); position:relative; }
+.ctrl .track b { position:absolute; left:0; top:0; bottom:0; width:38%; background:#fff; border-radius:2px; }
+.ctrl .track b::after { content:""; position:absolute; right:-6px; top:-4.5px; width:12px; height:12px; border-radius:50%; background:#fff; }
+.ptitle { position:absolute; left:12px; top:10px; font-size:12px; font-weight:600; background:rgba(0,0,0,.55); padding:3px 8px; border-radius:6px; display:flex; gap:6px; align-items:center; }
+.strip { padding:10px 16px 6px; border-bottom:.5px solid var(--sep); }
+.strip .lane { position:relative; height:30px; background:#151517; border-radius:7px; }
+.strip .tick { position:absolute; top:5px; bottom:5px; width:3px; border-radius:2px; }
+.strip .tick.sel { outline:2px solid #fff; outline-offset:1px; }
+.strip .now { position:absolute; top:-2px; bottom:-2px; width:2px; background:var(--live); }
+.strip .hours { display:flex; justify-content:space-between; font-size:10px; color:var(--ter); padding:4px 1px 0; font-variant-numeric:tabular-nums; }
+.strip .daynav { display:flex; justify-content:space-between; align-items:center; font-size:13px; font-weight:600; padding-bottom:8px; }
+.strip .daynav span { color:var(--tint); font-weight:500; }
+.brow { display:flex; align-items:center; gap:12px; padding:8px 16px; }
+.brow .th { width:80px; flex:none; } .brow .th .snap { border-radius:6px; }
+.brow .tx { flex:1; min-width:0; } .brow .tx .t { font-weight:600; display:flex; gap:7px; align-items:center; }
+.brow .tx .s { font-size:13px; color:var(--sec); margin-top:2px; display:flex; gap:6px; align-items:center; }
+.brow.sel { background:#1C1C1E; }
+.brow + .brow { border-top:.5px solid #232325; }
+
+/* C summary + grouped list */
+.c-head { padding:6px 16px 4px; display:flex; align-items:center; }
+.c-head h1 { font-size:32px; font-weight:700; }
+.c-head .livebtn { margin-left:auto; }
+.sum { margin:8px 16px 6px; background:var(--card); border-radius:12px; padding:12px 14px; }
+.sum .row1 { display:flex; gap:18px; align-items:baseline; }
+.sum .big { font-size:24px; font-weight:700; font-variant-numeric:tabular-nums; } .sum .lab { font-size:12px; color:var(--sec); }
+.sum .st { margin-left:auto; font-size:12px; color:var(--sec); text-align:right; }
+.bars { display:flex; align-items:flex-end; gap:2px; height:34px; margin-top:10px; }
+.bars i { flex:1; background:#2C2C2E; border-radius:2px; min-height:2px; display:block; }
+.bars i.r { background:var(--ring); } .bars i.m { background:var(--motion); }
+.bars + .hours { display:flex; justify-content:space-between; font-size:10px; color:var(--ter); padding-top:3px; }
+.glabel { font-size:13px; color:var(--sec); text-transform:uppercase; letter-spacing:.3px; padding:16px 32px 6px; }
+.group { margin:0 16px; background:var(--card); border-radius:12px; overflow:hidden; }
+.crow { display:flex; align-items:center; gap:12px; padding:9px 12px; }
+.crow + .crow { border-top:.5px solid var(--sep); margin-left:0; }
+.crow .th { width:96px; flex:none; position:relative; } .crow .th .snap { border-radius:7px; }
+.crow .tx { flex:1; min-width:0; } .crow .t { font-weight:600; font-size:15px; }
+.crow .s { font-size:13px; color:var(--sec); margin-top:1px; }
+.crow .chips { display:flex; gap:5px; margin-top:5px; flex-wrap:wrap; }
+.crow .chev { color:var(--ter); font-size:18px; }
+.empty { text-align:center; color:var(--sec); padding:28px 20px; font-size:14px; }
+</style></head><body><div id="app"></div>
+<script>
+const opt = 'c';
+const [which, state] = opt.split('-');
+const edge = state === 'edge';
+
+function snap(o = {}) {
+  if (o === null) return missedSnap;
+  const night = o.night, id = 's' + Math.random().toString(36).slice(2, 7);
+  const wall = night ? ['#3a3a3a', '#1d1d1d'] : ['#b9ab97', '#8f8370'];
+  const floor = night ? '#2a2a2a' : '#6f6658';
+  const door = night ? '#151515' : '#3c2f25';
+  const person = o.person ? `<g transform="translate(${o.px || 215} ${o.py || 40}) scale(${o.ps || 1})">
+      <ellipse cx="0" cy="22" rx="17" ry="20" fill="${night ? '#6d6d6d' : '#2b3440'}"/>
+      <path d="M-34 140 C-34 70 -22 48 0 48 C22 48 34 70 34 140 Z" fill="${night ? '#5c5c5c' : '#253043'}"/>
+      ${o.pkgHeld ? `<rect x="-26" y="78" width="52" height="34" rx="2" fill="#a07a4d"/><rect x="-26" y="92" width="52" height="5" fill="#c9a879"/>` : ''}</g>` : '';
+  const pkg = o.pkg ? `<g transform="translate(${o.kx || 92} 128)"><path d="M0 0 L54 0 L66 -10 L12 -10 Z" fill="#c4995f"/><rect x="0" y="0" width="54" height="32" fill="#a57c4a"/><path d="M54 0 L66 -10 L66 22 L54 32 Z" fill="#7f5e36"/><rect x="22" y="0" width="9" height="32" fill="#d8c19a" opacity=".7"/></g>` : '';
+  const car = o.car ? `<g transform="translate(250 60)"><rect x="0" y="10" width="110" height="26" rx="8" fill="#56606b"/><rect x="18" y="0" width="64" height="16" rx="6" fill="#3f4852"/><circle cx="24" cy="38" r="7" fill="#1b1b1b"/><circle cx="88" cy="38" r="7" fill="#1b1b1b"/></g>` : '';
+  return `<span class="snap"><svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice">
+    <defs><linearGradient id="w${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${wall[0]}"/><stop offset="1" stop-color="${wall[1]}"/></linearGradient>
+    <radialGradient id="v${id}" cx=".5" cy=".5" r=".75"><stop offset=".55" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".75"/></radialGradient></defs>
+    <rect width="320" height="180" fill="url(#w${id})"/>
+    ${o.car ? `<rect x="0" y="40" width="320" height="70" fill="${night ? '#202020' : '#9fb3c4'}"/><rect x="0" y="92" width="320" height="18" fill="${night ? '#262626' : '#7d7b76'}"/>` : ''}
+    ${car}
+    <rect x="${o.car ? 0 : 20}" y="${o.car ? 0 : 0}" width="${o.car ? 50 : 70}" height="130" fill="${door}"/>
+    <rect x="${o.car ? 6 : 28}" y="10" width="${o.car ? 38 : 54}" height="115" fill="none" stroke="${night ? '#333' : '#4d3d30'}" stroke-width="3"/>
+    <path d="M0 120 L320 108 L320 180 L0 180 Z" fill="${floor}"/>
+    <rect x="120" y="140" width="90" height="26" rx="3" fill="${night ? '#333' : '#4f5a47'}" opacity=".85"/>
+    ${pkg}${person}
+    <rect width="320" height="180" fill="url(#v${id})"/>
+    ${night ? '<rect width="320" height="180" fill="#000" opacity=".08"/>' : ''}
+  </svg></span>`;
+}
+
+const today = [
+  { k:'ring', t:'2:12 PM', d:'0:30', tag:['person','package'], s:{ person:1, pkgHeld:1 }, title:'Someone rang', who:'Person · package' },
+  { k:'motion', t:'1:47 PM', d:'0:30', tag:['package'], s:{ pkg:1 }, title:'Package left', who:'Package' },
+  { k:'motion', t:'11:05 AM', d:'0:18', tag:[], s:{ car:1 }, title:'Motion', who:'No one' },
+  { k:'ring', t:'9:31 AM', d:'0:30', tag:['person'], s:{ person:1, px:180, ps:1.05 }, title:'Someone rang', who:'Person' },
+];
+const yday = [
+  { k:'motion', t:'8:52 PM', d:'0:30', tag:['person'], s:{ person:1, night:1, px:240, ps:.8, py:52 }, title:'Person', who:'Person' },
+  { k:'ring', t:'6:15 PM', d:'0:30', tag:['person'], s:{ person:1, px:200 }, title:'Someone rang', who:'Person' },
+];
+if (edge) today.unshift({ k:'ring', t:'2:31 PM', d:'', missed:1, tag:[], s:null, title:'Someone rang', who:'Not saved · recorder was off' });
+else today.unshift({ k:'motion', t:'2:19 PM', d:'', rec:1, tag:[], s:{ person:1, px:230, ps:1.1 }, title:'Motion', who:'Recording…' });
+const missedSnap = '<span class="snap" style="background:#141416;display:flex;align-items:center;justify-content:center;color:#636366;font-size:12px;font-weight:600">Not saved</span>';
+const kname = k => k === 'ring' ? 'Ring' : 'Motion';
+const chips = e => e.tag.map(t => `<span class="chip ${t}">${t[0].toUpperCase() + t.slice(1)}</span>`).join('');
+const statusLine = edge
+  ? `<span class="dot" style="background:var(--live)"></span>Recorder offline`
+  : `<span class="dot" style="background:var(--ok)"></span>Recorder on · Battery 82%`;
+const banner = edge ? `<div class="banner"><span>!</span><span><b>PC recorder offline since 1:58 PM.</b> Ring still alerts, but new visits won't be saved until it's back.</span></div>` : '';
+const tabbar = `<nav class="tabbar">
+  <div class="on"><svg viewBox="0 0 26 24"><rect x="3" y="4" width="20" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10h10M8 14h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Activity</div>
+  <div><svg viewBox="0 0 26 24"><circle cx="13" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="13" cy="12" r="3" fill="currentColor"/></svg>Live</div>
+  <div><svg viewBox="0 0 26 24"><circle cx="13" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 3v3M13 18v3M4 12h3M19 12h3M6.6 5.6l2 2M17.4 16.4l2 2M6.6 18.4l2-2M17.4 7.6l2-2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Settings</div></nav>`;
+
+function A() {
+  const card = e => `<div class="fcard"><div class="wrap">${snap(e.s)}${e.rec ? '<span class="recbadge"><i></i>Recording</span>' : (e.missed ? '' : `<span class="dur">${e.d}</span>`)}</div>
+    <div class="meta"><span class="dot ${e.k}"></span><span class="t">${kname(e.k)}</span>${chips(e)}<span class="r">${e.t}</span></div></div>`;
+  return `<div class="a-head"><div><h1>Front Door</h1><div class="st">${statusLine}</div></div><div class="livebtn"><i></i>Live</div></div>
+    ${banner}<div class="seg"><div class="on">All</div><div>Rings</div><div>Motion</div><div>People</div></div>
+    <div class="day">Today<small>${today.length} events</small></div>${today.map(card).join('')}
+    <div class="day">Yesterday<small>${yday.length} events</small></div>${yday.map(card).join('')}${tabbar}`;
+}
+
+function B() {
+  const all = today, sel = 1, cur = all[sel];
+  const toPct = t => { const [hm, ap] = t.split(' '); let [h, m] = hm.split(':').map(Number); if (ap === 'PM' && h !== 12) h += 12; if (ap === 'AM' && h === 12) h = 0; return (h + m / 60) / 24 * 100; };
+  const ticks = all.map((e, i) => `<i class="tick ${i === sel ? 'sel' : ''}" style="left:${toPct(e.t)}%;background:var(--${e.k})"></i>`).join('');
+  const row = (e, i) => `<div class="brow ${i === sel ? 'sel' : ''}"><div class="th">${snap(e.s)}</div><div class="tx">
+      <div class="t"><span class="dot ${e.k}"></span>${kname(e.k)}<span style="font-weight:400;color:var(--sec);margin-left:auto;font-size:13px">${e.t}</span></div>
+      <div class="s">${e.rec ? '<span class="spin"></span>Recording…' : e.missed ? e.who : e.d + ' · ' + e.who}</div></div></div>`;
+  return `<div class="b-top"><div class="b-bar"><div><h1>Front Door</h1><div class="st">${statusLine}</div></div><div class="livebtn"><i></i>Live</div></div>
+    <div class="player">${snap(cur.s)}<span class="ptitle"><span class="dot ${cur.k}"></span>${kname(cur.k)} · ${cur.t}</span>
+    ${cur.rec ? '<span class="recbadge" style="top:auto;bottom:10px"><i></i>Recording — plays when saved</span>' : `<div class="ctrl"><span class="play"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 1l9 5-9 5z" fill="#fff"/></svg></span><span>0:11</span><span class="track"><b></b></span><span>${cur.d}</span></div>`}</div></div>
+    ${banner}
+    <div class="strip"><div class="daynav"><span>‹ Sat</span>Today, Dec 20<span style="color:var(--ter)">Mon ›</span></div>
+      <div class="lane">${ticks}<i class="now" style="left:${toPct(edge ? '2:33 PM' : '2:20 PM')}%"></i></div>
+      <div class="hours"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div></div>
+    ${all.map(row).join('')}${tabbar}`;
+}
+
+function C() {
+  const hours = Array.from({ length: 24 }, (_, h) => { const e = today.find(x => { const [hm, ap] = x.t.split(' '); let hh = +hm.split(':')[0]; if (ap === 'PM' && hh !== 12) hh += 12; return hh === h; }); return e ? `<i class="${e.k === 'ring' ? 'r' : 'm'}" style="height:${e.k === 'ring' ? 100 : 60}%"></i>` : `<i style="height:${h < 15 ? 6 : 0}%"></i>`; }).join('');
+  const rings = today.filter(e => e.k === 'ring').length, mot = today.length - rings;
+  const row = e => `<div class="crow"><div class="th">${snap(e.s)}${e.rec ? '<span class="recbadge" style="left:4px;top:4px;font-size:10px;padding:2px 5px"><i></i>REC</span>' : ''}</div><div class="tx">
+      <div class="t"><span class="dot ${e.k}" style="margin-right:6px;vertical-align:1px"></span>${e.title}</div>
+      <div class="s">${e.t}${e.rec ? ' · Recording…' : e.missed ? ' · Not saved' : ' · ' + e.d}</div><div class="chips">${chips(e)}</div></div><span class="chev">›</span></div>`;
+  return `<div class="c-head"><h1>Front Door</h1><div class="livebtn"><i></i>Live</div></div>${banner}
+    <div class="sum"><div class="row1"><div><div class="big" style="color:var(--ring)">${rings}</div><div class="lab">Rings</div></div>
+      <div><div class="big" style="color:var(--motion)">${mot}</div><div class="lab">Motion</div></div>
+      <div><div class="big">2</div><div class="lab">Packages</div></div>
+      <div class="st">${statusLine.replace('·', '<br>')}</div></div>
+      <div class="bars">${hours}</div><div class="hours"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div></div>
+    <div class="glabel">Today</div><div class="group">${today.map(row).join('')}</div>
+    <div class="glabel">Yesterday</div><div class="group">${yday.map(row).join('')}</div>${tabbar}`;
+}
+document.getElementById('app').innerHTML = { a: A, b: B, c: C }[which]();
+</script></body></html>

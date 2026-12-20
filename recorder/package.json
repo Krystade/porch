@@ -1,0 +1,23 @@
+{
+  "name": "porch-recorder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "ring-login": "tsx src/ring-login.ts",
+    "invite": "tsx src/invite.ts",
+    "vapid": "tsx src/vapid.ts",
+    "seed": "tsx src/seed-demo.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "ring-client-api": "^15.0.1",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@types/web-push": "^3.6.4",
+    "tsx": "^4.20.0",
+    "vitest": "^5.0.2"
+  }
+}

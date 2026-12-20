@@ -1,0 +1,27 @@
+rules_version = '2';
+// Porch: only household members (members/{uid} exists, created by the PC with the Admin SDK) can read anything.
+// Clients never write events, status or members; each member writes only their own push devices.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+    function member() { return signedIn() && exists(/databases/$(db)/documents/members/$(request.auth.uid)); }
+    function self(uid) { return member() && request.auth.uid == uid; }
+
+    match /members/{uid} {
+      allow read: if member();
+      allow write: if false;
+      match /devices/{id} {
+        allow read, delete: if self(uid);
+        allow create, update: if self(uid)
+          && request.resource.data.keys().hasOnly(['subscription', 'rings', 'motion', 'ua', 'updatedAt'])
+          && request.resource.data.rings is bool
+          && request.resource.data.motion is bool
+          && request.resource.data.subscription is map
+          && request.resource.data.subscription.endpoint is string
+          && request.resource.data.subscription.endpoint.matches('https://.*');
+      }
+    }
+    match /events/{id} { allow read: if member(); allow write: if false; }
+    match /status/{id} { allow read: if member(); allow write: if false; }
+  }
+}

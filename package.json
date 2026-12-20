@@ -1,0 +1,23 @@
+{
+  "name": "porch",
+  "private": true,
+  "workspaces": [
+    "web",
+    "recorder"
+  ],
+  "scripts": {
+    "emu": "firebase emulators:start --project demo-porch",
+    "test:rules": "firebase emulators:exec --project demo-porch --only auth,firestore,storage \"vitest run -c vitest.rules.config.ts\"",
+    "test:recorder": "firebase emulators:exec --project demo-porch --only auth,firestore,storage \"npm -w recorder test\"",
+    "build": "npm -w web run build",
+    "e2e": "firebase emulators:exec --project demo-porch --only auth,firestore,storage \"npm -w recorder run seed && npm -w web run e2e\"",
+    "shots": "firebase emulators:exec --project demo-porch --only auth,firestore,storage \"npm -w recorder run seed && cd web && node tools/shots.mjs\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.0.0",
+    "firebase-tools": "^15.33.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.2"
+  }
+}

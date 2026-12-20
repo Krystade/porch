@@ -1,0 +1,29 @@
+// Web Push straight from the PC (VAPID). A subscription Apple/Google say is gone (404/410) is deleted.
+import webpush from 'web-push';
+import type { Device, Store } from './store.ts';
+
+export interface PushPayload { title: string; body: string; url: string; tag: string; kind: 'ring' | 'motion' }
+export type SendFn = (sub: Device['subscription'], body: string) => Promise<{ statusCode: number }>;
+
+export function vapidSender(keys: { publicKey: string; privateKey: string; subject: string }): SendFn {
+  webpush.setVapidDetails(keys.subject, keys.publicKey, keys.privateKey);
+  return (sub, body) => webpush.sendNotification(sub, body, { TTL: 600, urgency: 'high' });
+}
+
+export class Pusher {
+  constructor(private store: Store, private send: SendFn, private log: (m: string) => void = () => {}) {}
+  /** Sends to every device whose owner wants this kind. Returns how many were sent. */
+  async notify(p: PushPayload): Promise<number> {
+    const devices = (await this.store.devices()).filter((d) => (p.kind === 'ring' ? d.rings : d.motion));
+    let sent = 0;
+    await Promise.all(devices.map(async (d) => {
+      try { await this.send(d.subscription, JSON.stringify(p)); sent++; }
+      catch (e) {
+        const code = (e as { statusCode?: number }).statusCode;
+        if (code === 404 || code === 410) { await this.store.deleteDoc(d.path); this.log(`push: removed dead device ${d.path}`); }
+        else this.log(`push to ${d.path} failed: ${(e as Error).message}`);
+      }
+    }));
+    return sent;
+  }
+}

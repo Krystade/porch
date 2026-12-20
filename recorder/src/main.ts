@@ -1,0 +1,36 @@
+// The always-on recorder: Ring doorbells → Porch. Run hidden at logon (Scheduled Task "PorchRecorder").
+import { appendFileSync } from 'node:fs';
+import { loadConfig, paths } from './config.ts';
+import { Store } from './store.ts';
+import { Pusher, vapidSender } from './push.ts';
+import { Recorder } from './pipeline.ts';
+import { ringDoorbells } from './ring.ts';
+import type { CameraSource } from './camera.ts';
+
+const log = (m: string) => { const line = `${new Date().toISOString()} ${m}`; console.log(line); try { appendFileSync(paths.log, line + '\n'); } catch {} };
+
+async function main() {
+  const cfg = loadConfig();
+  const store = new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount });
+  if (!cfg.vapid) throw new Error('no VAPID keys: run npm -w recorder run vapid');
+  const pusher = new Pusher(store, vapidSender(cfg.vapid), log);
+  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log });
+  const { cams } = await ringDoorbells(paths.ringToken);
+  if (!cams.length) throw new Error('no doorbells on this Ring account (is the Shared User invite accepted?)');
+  cams.forEach((c) => { rec.attach(c); log(`watching ${c.name} (${c.id})`); });
+
+  const beat = async (cs: CameraSource[]) => {
+    const cameras = await Promise.all(cs.map(async (c) => ({ id: c.id, name: c.name, ...(await c.health().catch(() => ({}))) })));
+    await store.heartbeat({ cameras, pid: process.pid, startedAt });
+  };
+  const startedAt = Date.now();
+  await beat(cams);
+  setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
+  const clean = () => store.cleanup(cfg.retentionDays ?? 30).then((n) => n && log(`cleanup removed ${n} old event(s)`)).catch((e) => log(`cleanup failed: ${e.message}`));
+  await clean();
+  setInterval(clean, 6 * 3600_000);
+  const stop = async () => { log('stopping: finishing clips'); await rec.idle(); process.exit(0); };
+  process.on('SIGINT', stop); process.on('SIGTERM', stop);
+}
+
+main().catch((e) => { log(`recorder stopped: ${e.stack ?? e}`); process.exit(1); });

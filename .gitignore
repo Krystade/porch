@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.secrets/
+recorder/clips/
+*.log
+test-results/
+playwright-report/
+.firebase/
+docs/mockups/**/src/*-*.html
+TODO.md
+*.tsbuildinfo

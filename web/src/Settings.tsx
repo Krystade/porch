@@ -1,0 +1,67 @@
+import { useEffect, useState } from 'react';
+import { signOut } from 'firebase/auth';
+import { auth } from './firebase';
+import { loadPrefs, pushSupport, savePrefs, type Prefs } from './push';
+import { recorderState } from './Activity';
+import { useNow } from './data';
+import { ago } from './time';
+import type { RecorderStatus } from './types';
+
+export function Settings({ uid, member, status }: { uid: string; member: { name: string; email: string }; status: RecorderStatus | null }) {
+  const now = useNow();
+  const support = pushSupport();
+  const [prefs, setPrefs] = useState<Prefs | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { loadPrefs(uid).then(setPrefs).catch(() => setPrefs({ rings: false, motion: false })); }, [uid]);
+
+  async function toggle(k: keyof Prefs) {
+    if (!prefs || busy) return;
+    const next = { ...prefs, [k]: !prefs[k] };
+    setBusy(true); setErr(null);
+    try { setPrefs(await savePrefs(uid, next)); } catch (e) { setErr((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  const rec = recorderState(status, now);
+  const cam = status?.cameras?.[0];
+
+  return (
+    <div className="page">
+      <h1 className="big">Settings</h1>
+      <div className="glabel">Alerts on this phone</div>
+      <div className="group">
+        {support === 'home-screen' && <div className="note">Add Porch to your Home Screen first: Share button → Add to Home Screen, then open it from there.</div>}
+        {support === 'unsupported' && <div className="note">This browser can't get alerts.</div>}
+        <Switch label="Rings" sub="Someone pressed the doorbell" on={!!prefs?.rings} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('rings')} />
+        <Switch label="Motion" sub="Anything moving at the door" on={!!prefs?.motion} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('motion')} />
+      </div>
+      {err && <p className="msg">{err}</p>}
+      <div className="glabel">Recorder (the home PC)</div>
+      <div className="group">
+        <Line k="Status" v={rec.online ? 'On' : 'Offline'} tone={rec.online ? 'ok' : 'bad'} />
+        <Line k="Last check-in" v={status ? ago(status.at, now) : 'never'} />
+        {cam?.model && <Line k="Doorbell" v={cam.model} />}
+        {cam && <Line k="Power" v={cam.wired ? 'Wired' : cam.battery != null ? `Battery ${cam.battery}%` : 'Unknown'} />}
+        {cam?.wifi != null && <Line k="Wi-Fi signal" v={`${cam.wifi} dBm`} />}
+      </div>
+      <div className="glabel">Account</div>
+      <div className="group">
+        <Line k="Name" v={member.name} />
+        <Line k="Email" v={member.email} />
+        <button className="row-btn danger" onClick={() => signOut(auth)}>Sign out</button>
+      </div>
+    </div>
+  );
+}
+
+function Switch({ label, sub, on, disabled, onClick }: { label: string; sub: string; on: boolean; disabled: boolean; onClick: () => void }) {
+  return (
+    <button className="line switch" role="switch" aria-checked={on} disabled={disabled} onClick={onClick}>
+      <span><span className="k">{label}</span><span className="ks">{sub}</span></span>
+      <span className={`sw ${on ? 'on' : ''}`}><i /></span>
+    </button>
+  );
+}
+function Line({ k, v, tone }: { k: string; v: string; tone?: 'ok' | 'bad' }) {
+  return <div className="line"><span className="k">{k}</span><span className={`v ${tone ?? ''}`}>{v}</span></div>;
+}

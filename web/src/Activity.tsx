@@ -1,0 +1,124 @@
+// Mockup B: the selected visit plays at the top, a 24 h strip shows when things happened, the day's list below.
+import { useEffect, useMemo, useState } from 'react';
+import { useDayEvents, useFileUrl, useNow } from './data';
+import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } from './time';
+import { RECORDER_STALE_MS } from './config';
+import type { PorchEvent, RecorderStatus } from './types';
+
+const kindName = (k: PorchEvent['kind']) => (k === 'ring' ? 'Ring' : 'Motion');
+const who = (e: PorchEvent) => {
+  const t = e.tags ?? [];
+  if (t.includes('person') && t.includes('package')) return 'Person · package';
+  if (t.includes('person')) return 'Person';
+  if (t.includes('package')) return 'Package';
+  return null;
+};
+
+export function recorderState(s: RecorderStatus | null, now: number) {
+  if (!s) return { online: false, since: null as number | null };
+  return { online: now - s.at < RECORDER_STALE_MS, since: s.at };
+}
+
+export function Activity({ status, onLive }: { status: RecorderStatus | null; onLive: () => void }) {
+  const now = useNow();
+  const today = startOfDay(now);
+  const [day, setDay] = useState(today);
+  const events = useDayEvents(day, nextDay(day));
+  const [sel, setSel] = useState<string | null>(() => new URLSearchParams(location.search).get('e'));
+  const cur = useMemo(() => events?.find((e) => e.id === sel) ?? events?.[0] ?? null, [events, sel]);
+  const rec = recorderState(status, now);
+  const cam = status?.cameras?.[0];
+
+  // A push opened the app with ?e=<id>: jump to that event's day.
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get('e');
+    const m = id?.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+    if (m) setDay(startOfDay(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6])));
+  }, []);
+
+  return (
+    <div className="activity">
+      <div className="top">
+        <div className="bar">
+          <div>
+            <h1>{cam?.name ?? 'Front Door'}</h1>
+            <div className="st" data-testid="recorder-state">
+              <span className={`dot ${rec.online ? 'ok' : 'bad'}`} />
+              {rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
+            </div>
+          </div>
+          <button className="livebtn" onClick={onLive}><i />Live</button>
+        </div>
+        <Player e={cur} />
+      </div>
+      {!rec.online && (
+        <div className="banner" role="alert">
+          <b>{rec.since ? `PC recorder offline since ${clock(rec.since)}${now - rec.since > 86_400_000 ? ` ${weekday(rec.since)}` : ''}.` : 'The PC recorder has never checked in.'}</b>{' '}
+          Ring still alerts, but new visits won't be saved until it's back.
+        </div>
+      )}
+      <div className="strip">
+        <div className="daynav">
+          <button onClick={() => { setDay(prevDay(day)); setSel(null); }}>‹ {weekday(prevDay(day))}</button>
+          <span data-testid="day-title">{dayTitle(day, now)}</span>
+          <button disabled={day >= today} onClick={() => { setDay(nextDay(day)); setSel(null); }}>{weekday(nextDay(day))} ›</button>
+        </div>
+        <div className="lane">
+          {events?.map((e) => (
+            <button key={e.id} className={`tick ${e.kind} ${cur?.id === e.id ? 'sel' : ''}`} style={{ left: `${dayPct(e.at)}%` }}
+              aria-label={`${kindName(e.kind)} at ${clock(e.at)}`} onClick={() => setSel(e.id)} />
+          ))}
+          {day === today && <i className="now" style={{ left: `${dayPct(now)}%` }} />}
+        </div>
+        <div className="hours"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>
+      </div>
+      <div className="list">
+        {events === null && <div className="empty">Loading…</div>}
+        {events?.length === 0 && <div className="empty">{day === today ? 'Nobody has come by today.' : 'Nobody came by this day.'}</div>}
+        {events?.map((e) => <Row key={e.id} e={e} sel={cur?.id === e.id} onClick={() => { setSel(e.id); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
+      </div>
+      {cur && <p className="foot">{ago(cur.at, now)} · clips are kept 30 days</p>}
+    </div>
+  );
+}
+
+function Snap({ path, className }: { path?: string | null; className?: string }) {
+  const url = useFileUrl(path);
+  return <span className={`snap ${className ?? ''}`}>{url ? <img src={url} alt="" /> : null}</span>;
+}
+
+function Player({ e }: { e: PorchEvent | null }) {
+  const poster = useFileUrl(e?.snapshot);
+  const clip = useFileUrl(e?.status === 'ready' ? e.clip : null);
+  if (!e) return <div className="player"><span className="snap empty-snap">No visits yet</span></div>;
+  return (
+    <div className="player" data-testid="player">
+      {clip
+        ? <video key={clip} src={clip} poster={poster ?? undefined} controls playsInline preload="metadata" data-testid="clip" />
+        : <span className="snap">{poster ? <img src={poster} alt="" /> : null}</span>}
+      <span className="ptitle"><span className={`dot ${e.kind}`} />{kindName(e.kind)} · {clock(e.at)}</span>
+      {e.status === 'recording' && <span className="recbadge"><i />Recording — plays when saved</span>}
+      {e.status === 'failed' && <span className="recbadge fail">Clip didn't save{e.error ? `: ${e.error}` : ''}</span>}
+      {e.status === 'missed' && <span className="recbadge fail">Not saved — the recorder was off</span>}
+    </div>
+  );
+}
+
+function Row({ e, sel, onClick }: { e: PorchEvent; sel: boolean; onClick: () => void }) {
+  const w = who(e);
+  const sub = e.status === 'recording' ? <><span className="spin" />Recording…</>
+    : e.status === 'failed' ? <>Clip didn't save</>
+    : e.status === 'missed' ? <>Not saved · recorder was off</>
+    : <>{fmtDur(e.durationS)}{w ? ` · ${w}` : ''}</>;
+  return (
+    <button className={`row ${sel ? 'sel' : ''}`} onClick={onClick} data-testid="event-row">
+      <span className="th"><Snap path={e.snapshot} /></span>
+      <span className="tx">
+        <span className="t"><span className={`dot ${e.kind}`} />{kindName(e.kind)}<span className="time">{clock(e.at)}</span></span>
+        <span className="s">{sub}</span>
+      </span>
+    </button>
+  );
+}
+
+const fmtDur = (s?: number) => (s ? `0:${String(s).padStart(2, '0')}` : '');
