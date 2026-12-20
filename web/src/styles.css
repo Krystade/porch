@@ -96,3 +96,15 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 /* iOS 26 blurs the top of a home-screen app unless a solid bar sits there: page titles stick, the login gets a strip. */
 .page h1.big { position:sticky; top:0; background:#000; z-index:5; padding-top:calc(var(--top) + 6px); margin-top:calc(-1 * var(--top) - 6px); }
 .capbar { position:fixed; top:0; left:0; right:0; height:calc(var(--top) + 10px); background:#000; z-index:20; }
+
+/* keep */
+.keep { position:absolute; right:10px; top:8px; display:flex; gap:5px; align-items:center; font-size:12px; font-weight:600; color:#fff; background:rgba(0,0,0,.55); padding:4px 10px 4px 8px; border-radius:14px; }
+.keep svg { width:11px; height:13px; }
+.keep.on { color:var(--ring); }
+.keep:disabled { opacity:.6; }
+.kept-mark { width:9px; height:11px; color:var(--ring); }
+.bar-line .k { width:52px; flex:none; }
+.meter { flex:1; height:6px; border-radius:3px; background:#3A3A3C; overflow:hidden; }
+.meter i { display:block; height:100%; background:var(--motion); border-radius:3px; }
+.meter i.hot { background:var(--live); }
+.bar-line .v { font-size:13px; white-space:nowrap; }

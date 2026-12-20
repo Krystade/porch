@@ -15,7 +15,10 @@ export const paths = {
 export interface Config {
   projectId: string; bucket: string; appUrl: string;
   vapid?: { publicKey: string; privateKey: string; subject: string };
-  clipSeconds?: number; retentionDays?: number;
+  clipSeconds?: number;
+  /** Unkept clips are deleted oldest-first past this (default 3 GB); kept clips may use keptGB more (default 1 GB).
+   * Together 4 GB: 1 GB under Firebase's 5 GB no-cost storage. */
+  rollingGB?: number; keptGB?: number; maxDays?: number;
 }
 export function loadConfig(): Config {
   if (!existsSync(paths.config)) throw new Error(`missing ${paths.config}`);

@@ -12,6 +12,7 @@ const store = new Store({ projectId: 'demo-porch', bucket: 'demo-porch.appspot.c
 const sub = (n: string) => ({ endpoint: `https://web.push.apple.com/${n}`, keys: { p256dh: 'p', auth: 'a' } });
 
 let sent: { endpoint: string; body: any }[];
+let saved: number[];
 let dead: Set<string>;
 const send: SendFn = async (s, body) => {
   if (dead.has(s.endpoint)) throw Object.assign(new Error('gone'), { statusCode: 410 });
@@ -27,7 +28,7 @@ async function wipe() {
 function setup(clipSeconds = 2) {
   const cam = new FakeCamera();
   const logs: string[] = [];
-  const rec = new Recorder(store, new Pusher(store, send, (m) => logs.push(m)), { tmpDir: join(tmpdir(), 'porch-test'), clipSeconds, log: (m) => logs.push(m) });
+  const rec = new Recorder(store, new Pusher(store, send, (m) => logs.push(m)), { tmpDir: join(tmpdir(), 'porch-test'), clipSeconds, log: (m) => logs.push(m), onSaved: (b) => saved.push(b) });
   rec.attach(cam);
   return { cam, rec, logs };
 }
@@ -35,7 +36,7 @@ const events = async () => (await store.db.collection('events').get()).docs.map(
 const until = async (f: () => Promise<boolean>, ms = 20_000) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 100)); } };
 
 beforeEach(async () => {
-  sent = []; dead = new Set();
+  sent = []; dead = new Set(); saved = [];
   await wipe();
   await store.db.doc('members/alice/devices/phone').set({ subscription: sub('alice'), rings: true, motion: false });
   await store.db.doc('members/bob/devices/phone').set({ subscription: sub('bob'), rings: true, motion: true });
@@ -51,6 +52,9 @@ describe('pipeline', () => {
     await rec.idle();
     const [e] = await events();
     expect(e).toMatchObject({ kind: 'ring', status: 'ready', camera: 'Front Door', durationS: 2 });
+    const clipBytes = (await store.download(e.clip)).length, snapBytes = (await store.download(e.snapshot)).length;
+    expect(e.bytes).toBe(clipBytes + snapBytes);   // the budget counts exactly what is stored
+    expect(saved).toEqual([e.bytes]);
     expect(e.clip).toBe(`events/${e.id}/clip.mp4`);
     expect(e.snapshot).toBe(`events/${e.id}/snapshot.jpg`);
     const clip = await store.download(e.clip);
@@ -125,17 +129,32 @@ describe('pipeline', () => {
   });
 });
 
-describe('cleanup', () => {
-  it('deletes events and files older than the retention, keeps newer ones', async () => {
-    const now = Date.now(), old = now - 31 * 86_400_000;
-    for (const [id, at] of [['old', old], ['new', now]] as const) {
-      await store.createEvent(id, { kind: 'ring', at, camera: 'Front Door', cameraId: 'x', status: 'ready', tags: [] });
-      await store.upload(`events/${id}/snapshot.jpg`, Buffer.from([1]), 'image/jpeg');
-    }
-    expect(await store.cleanup(30, now)).toBe(1);
-    expect((await events()).map((e) => e.id)).toEqual(['new']);
-    await expect(store.download('events/old/snapshot.jpg')).rejects.toThrow();
-    expect(await store.download('events/new/snapshot.jpg')).toHaveLength(1);
+describe('storage budget', () => {
+  const put = async (id: string, at: number, bytes: number, kept = false) => {
+    await store.createEvent(id, { kind: 'ring', at, camera: 'Front Door', cameraId: 'x', status: 'ready', tags: [], bytes, ...(kept ? { kept: true } : {}) });
+    await store.upload(`events/${id}/snapshot.jpg`, Buffer.from([1]), 'image/jpeg');
+  };
+  it('deletes the oldest unkept clips until under the cap, never a kept one, and reports the totals', async () => {
+    const t = Date.now() - 10 * 86_400_000;
+    await put('a-oldest-kept', t, 400, true);
+    await put('b-old', t + 1, 300);
+    await put('c-mid', t + 2, 300);
+    await put('d-new', t + 3, 300);
+    const r = await store.enforceBudget({ maxBytes: 650, keptMaxBytes: 1000 });
+    expect(r).toEqual({ deleted: 1, rollingBytes: 600, keptBytes: 400 });
+    expect((await events()).map((e) => e.id)).toEqual(['a-oldest-kept', 'c-mid', 'd-new']);
+    await expect(store.download('events/b-old/snapshot.jpg')).rejects.toThrow();
+    const st = (await store.db.doc('status/storage').get()).data()!;
+    expect(st).toMatchObject({ rollingBytes: 600, keptBytes: 400, limitBytes: 650, keptLimitBytes: 1000, oldestAt: t + 2 });
+  });
+  it('under the cap nothing goes; an optional day limit still trims unkept clips', async () => {
+    const now = Date.now();
+    await put('old-kept', now - 40 * 86_400_000, 10, true);
+    await put('old', now - 40 * 86_400_000 + 1, 10);
+    await put('new', now, 10);
+    expect((await store.enforceBudget({ maxBytes: 1e9, keptMaxBytes: 1e9 })).deleted).toBe(0);
+    expect((await store.enforceBudget({ maxBytes: 1e9, keptMaxBytes: 1e9, maxDays: 30 }, now)).deleted).toBe(1);
+    expect((await events()).map((e) => e.id)).toEqual(['new', 'old-kept'].sort());
   });
 });
 

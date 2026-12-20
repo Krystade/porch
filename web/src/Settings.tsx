@@ -3,7 +3,7 @@ import { signOut } from 'firebase/auth';
 import { auth } from './firebase';
 import { loadPrefs, pushSupport, savePrefs, type Prefs } from './push';
 import { recorderState } from './Activity';
-import { useNow } from './data';
+import { useNow, useStorageStatus, fmtBytes } from './data';
 import { ago } from './time';
 import type { RecorderStatus } from './types';
 
@@ -24,6 +24,7 @@ export function Settings({ uid, member, status }: { uid: string; member: { name:
   }
   const rec = recorderState(status, now);
   const cam = status?.cameras?.[0];
+  const st = useStorageStatus();
 
   return (
     <div className="page">
@@ -44,6 +45,15 @@ export function Settings({ uid, member, status }: { uid: string; member: { name:
         {cam && <Line k="Power" v={cam.wired ? 'Wired' : cam.battery != null ? `Battery ${cam.battery}%` : 'Unknown'} />}
         {cam?.wifi != null && <Line k="Wi-Fi signal" v={`${cam.wifi} dBm`} />}
       </div>
+      {st && (<>
+        <div className="glabel">Clip storage</div>
+        <div className="group">
+          <Bar label="Clips" used={st.rollingBytes} limit={st.limitBytes} />
+          <Bar label="Kept" used={st.keptBytes} limit={st.keptLimitBytes} />
+          {st.oldestAt && <Line k="Oldest clip" v={new Date(st.oldestAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} />}
+        </div>
+        <p className="note">When clips fill up, the oldest go first. Kept clips stay until someone un-keeps them.</p>
+      </>)}
       <div className="glabel">Account</div>
       <div className="group">
         <Line k="Name" v={member.name} />
@@ -64,4 +74,15 @@ function Switch({ label, sub, on, disabled, onClick }: { label: string; sub: str
 }
 function Line({ k, v, tone }: { k: string; v: string; tone?: 'ok' | 'bad' }) {
   return <div className="line"><span className="k">{k}</span><span className={`v ${tone ?? ''}`}>{v}</span></div>;
+}
+
+function Bar({ label, used, limit }: { label: string; used: number; limit: number }) {
+  const pct = Math.min(100, (used / limit) * 100);
+  return (
+    <div className="line bar-line">
+      <span className="k">{label}</span>
+      <span className="meter"><i style={{ width: `${pct}%` }} className={pct > 90 ? 'hot' : ''} /></span>
+      <span className="v">{fmtBytes(used)} of {fmtBytes(limit)}</span>
+    </div>
+  );
 }

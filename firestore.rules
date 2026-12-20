@@ -21,7 +21,15 @@ service cloud.firestore {
           && request.resource.data.subscription.endpoint.matches('https://.*');
       }
     }
-    match /events/{id} { allow read: if member(); allow write: if false; }
+    // Members may only keep/unkeep a clip (it is then never auto-deleted). Everything else about an event is the PC's.
+    match /events/{id} {
+      allow read: if member();
+      allow update: if member()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kept', 'keptBy', 'keptAt'])
+        && request.resource.data.kept is bool
+        && (request.resource.data.kept == false || (request.resource.data.keptBy == request.auth.uid && request.resource.data.keptAt is int));
+      allow create, delete: if false;
+    }
     match /status/{id} { allow read: if member(); allow write: if false; }
   }
 }

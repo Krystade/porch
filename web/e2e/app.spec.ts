@@ -68,11 +68,36 @@ test('a tick on the day strip selects that visit', async ({ page }) => {
   await expect(page.getByTestId('clip')).toHaveAttribute('src', /clip\.mp4/);
 });
 
+test('keep a clip: the button flips, the row is marked, it survives a reload, and un-keeping works', async ({ page }) => {
+  await login(page);
+  await page.getByTestId('event-row').nth(2).click();
+  const keep = page.getByTestId('keep');
+  await expect(keep).toHaveText('Keep');
+  await keep.click();
+  await expect(keep).toHaveText('Kept');
+  await expect(page.getByTestId('event-row').nth(2).getByLabel('kept')).toBeVisible();
+  await page.reload();
+  await page.getByTestId('event-row').nth(2).click();
+  await expect(page.getByTestId('keep')).toHaveText('Kept');
+  await page.getByTestId('keep').click();
+  await expect(page.getByTestId('keep')).toHaveText('Keep');
+  await expect(page.getByTestId('event-row').nth(2).getByLabel('kept')).toHaveCount(0);
+});
+
+test('no Keep button on a clip that is still recording', async ({ page }) => {
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await expect(page.getByTestId('player')).toContainText('Recording');
+  await expect(page.getByTestId('keep')).toHaveCount(0);
+});
+
 test('settings shows the recorder and the account; sign out', async ({ page }) => {
   await login(page);
   await page.getByRole('button', { name: 'Settings' }).click();
   await expect(page.getByText('Battery Doorbell Plus')).toBeVisible();
   await expect(page.getByText('alice@example.com')).toBeVisible();
+  await expect(page.getByText('1.2 GB of 3.0 GB')).toBeVisible();
+  await expect(page.getByText('41 MB of 1.0 GB')).toBeVisible();
   await expect(page.getByRole('switch', { name: /Rings/ })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();

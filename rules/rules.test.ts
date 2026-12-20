@@ -73,6 +73,23 @@ describe('firestore', () => {
   });
 });
 
+describe('keeping clips', () => {
+  it('a member keeps and unkeeps a clip, signed with their own uid', async () => {
+    const db = as('alice').firestore();
+    await assertSucceeds(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: 'alice', keptAt: 5 }, { merge: true }));
+    await assertSucceeds(setDoc(doc(db, 'events/e1'), { kept: false }, { merge: true }));
+  });
+  it('nothing else about an event can change, nobody can keep as someone else, strangers cannot keep', async () => {
+    const db = as('alice').firestore();
+    await assertFails(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: 'bob', keptAt: 5 }, { merge: true }));
+    await assertFails(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: 'alice', keptAt: 5, status: 'failed' }, { merge: true }));
+    await assertFails(setDoc(doc(db, 'events/e1'), { kept: 'yes', keptBy: 'alice', keptAt: 5 }, { merge: true }));
+    await assertFails(setDoc(doc(db, 'events/e1'), { bytes: 0 }, { merge: true }));
+    await assertFails(setDoc(doc(as('mallory').firestore(), 'events/e1'), { kept: true, keptBy: 'mallory', keptAt: 5 }, { merge: true }));
+    await assertFails(setDoc(doc(db, 'events/new'), { kept: true, keptBy: 'alice', keptAt: 5 }));
+  });
+});
+
 describe('storage', () => {
   it('members read clips and snapshots', async () => {
     await assertSucceeds(getBytes(ref(as('alice').storage(), 'events/e1/snapshot.jpg')));

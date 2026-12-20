@@ -7,7 +7,9 @@ import type { Store, EventDoc } from './store.ts';
 import type { Pusher } from './push.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 
-export interface RecorderOptions { clipSeconds?: number; tmpDir: string; appUrl?: string; log?: (m: string) => void; now?: () => number }
+export interface RecorderOptions { clipSeconds?: number; tmpDir: string; appUrl?: string; log?: (m: string) => void; now?: () => number;
+  /** Called with the bytes each finished event added to Storage (the budget check runs off it). */
+  onSaved?: (bytes: number) => void }
 
 interface Active { id: string; kind: 'ring' | 'motion'; endsAt: number; tags: Set<string>; done: Promise<void> }
 
@@ -77,24 +79,29 @@ export class Recorder {
       // The stream starts first: every second it waits is a second of the visit lost. The snapshot runs beside it.
       const rec = cam.record(raw, this.clipSeconds).then(() => null, (err: Error) => err);
       const snap = await cam.snapshot(e).catch(() => null);
-      let snapshot: string | null = null;
+      let snapshot: string | null = null, bytes = 0;
+      if (snap && snap.length) bytes += snap.length;
       if (snap && snap.length) snapshot = await this.store.upload(`events/${a.id}/snapshot.jpg`, snap, 'image/jpeg');
       if (snapshot) await this.store.updateEvent(a.id, { snapshot });
       const recErr = await rec;
       if (recErr || !existsSync(raw) || statSync(raw).size === 0) {
-        await this.store.updateEvent(a.id, { status: 'failed', error: recErr?.message ?? 'no video came back', endedAt: this.now() });
+        await this.store.updateEvent(a.id, { status: 'failed', error: recErr?.message ?? 'no video came back', endedAt: this.now(), bytes });
+        this.o.onSaved?.(bytes);
         this.log(`clip ${a.id} failed: ${recErr?.message ?? 'empty file'}`);
         return;
       }
       await faststart(raw, clip);
       const patch: Record<string, unknown> = { status: 'ready', durationS: this.clipSeconds, endedAt: this.now() };
       patch.clip = await this.store.upload(`events/${a.id}/clip.mp4`, clip, 'video/mp4');
+      bytes += statSync(clip).size;
       if (!snapshot) {   // battery doorbells often refuse a snapshot mid-stream: take one from the clip instead
         await runFfmpeg(['-ss', '1', '-i', clip, '-frames:v', '1', '-q:v', '4', frame]).catch(() => {});
-        if (existsSync(frame)) patch.snapshot = await this.store.upload(`events/${a.id}/snapshot.jpg`, frame, 'image/jpeg');
+        if (existsSync(frame)) { patch.snapshot = await this.store.upload(`events/${a.id}/snapshot.jpg`, frame, 'image/jpeg'); bytes += statSync(frame).size; }
       }
+      patch.bytes = bytes;
       await this.store.updateEvent(a.id, patch);
-      this.log(`clip ${a.id} saved`);
+      this.o.onSaved?.(bytes);
+      this.log(`clip ${a.id} saved (${(bytes / 1e6).toFixed(1)} MB)`);
     } catch (err) {
       await this.store.updateEvent(a.id, { status: 'failed', error: (err as Error).message, endedAt: this.now() }).catch(() => {});
       this.log(`clip ${a.id} failed: ${(err as Error).message}`);

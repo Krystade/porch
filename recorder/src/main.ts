@@ -14,7 +14,18 @@ async function main() {
   const store = new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount });
   if (!cfg.vapid) throw new Error('no VAPID keys: run npm -w recorder run vapid');
   const pusher = new Pusher(store, vapidSender(cfg.vapid), log);
-  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log });
+  const budget = { maxBytes: (cfg.rollingGB ?? 3) * 1e9, keptMaxBytes: (cfg.keptGB ?? 1) * 1e9, maxDays: cfg.maxDays };
+  let rolling = 0, checking = false;
+  const enforce = async () => {
+    if (checking) return;
+    checking = true;
+    try { const r = await store.enforceBudget(budget); rolling = r.rollingBytes; if (r.deleted) log(`budget: removed ${r.deleted} oldest clip(s)`); }
+    catch (e) { log(`budget check failed: ${(e as Error).message}`); }
+    finally { checking = false; }
+  };
+  // A full scan reads every event doc, so it runs every 6 h, or sooner when new clips push the running total past the cap.
+  const onSaved = (b: number) => { rolling += b; if (rolling > budget.maxBytes) enforce(); };
+  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved });
   const { cams } = await ringDoorbells(paths.ringToken);
   if (!cams.length) throw new Error('no doorbells on this Ring account (is the Shared User invite accepted?)');
   cams.forEach((c) => { rec.attach(c); log(`watching ${c.name} (${c.id})`); });
@@ -26,9 +37,8 @@ async function main() {
   const startedAt = Date.now();
   await beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`));   // past this point nothing may throw: a retry would attach twice
   setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
-  const clean = () => store.cleanup(cfg.retentionDays ?? 30).then((n) => n && log(`cleanup removed ${n} old event(s)`)).catch((e) => log(`cleanup failed: ${e.message}`));
-  await clean();
-  setInterval(clean, 6 * 3600_000);
+  await enforce();
+  setInterval(enforce, 6 * 3600_000);
   const stop = async () => { log('stopping: finishing clips'); await rec.idle(); process.exit(0); };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
 }

@@ -1,6 +1,8 @@
 // Mockup B: the selected visit plays at the top, a 24 h strip shows when things happened, the day's list below.
 import { useEffect, useMemo, useState } from 'react';
-import { useDayEvents, useFileUrl, useNow } from './data';
+import { doc, updateDoc } from 'firebase/firestore';
+import { auth, db } from './firebase';
+import { useDayEvents, useFileUrl, useNow, useStorageStatus, fmtBytes } from './data';
 import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } from './time';
 import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
@@ -77,7 +79,7 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
         {events?.length === 0 && <div className="empty">{day === today ? 'Nobody has come by today.' : 'Nobody came by this day.'}</div>}
         {events?.map((e) => <Row key={e.id} e={e} sel={cur?.id === e.id} onClick={() => { setSel(e.id); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
       </div>
-      {cur && <p className="foot">{ago(cur.at, now)} · clips are kept 30 days</p>}
+      {cur && <p className="foot">{ago(cur.at, now)} · {cur.kept ? 'kept until someone un-keeps it' : 'oldest clips go first when space runs low'}</p>}
     </div>
   );
 }
@@ -100,7 +102,28 @@ function Player({ e }: { e: PorchEvent | null }) {
       {e.status === 'recording' && <span className="recbadge"><i />Recording — plays when saved</span>}
       {e.status === 'failed' && <span className="recbadge fail">Clip didn't save{e.error ? `: ${e.error}` : ''}</span>}
       {e.status === 'missed' && <span className="recbadge fail">Not saved — the recorder was off</span>}
+      {e.status === 'ready' && <KeepButton e={e} />}
     </div>
+  );
+}
+
+/** Keep = never auto-deleted. Kept clips share their own 1 GB, so a full shelf says so instead of failing. */
+function KeepButton({ e }: { e: PorchEvent }) {
+  const st = useStorageStatus();
+  const [busy, setBusy] = useState(false);
+  const full = !e.kept && !!st && st.keptBytes + (e.bytes ?? 0) > st.keptLimitBytes;
+  async function toggle() {
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'events', e.id), e.kept ? { kept: false } : { kept: true, keptBy: auth.currentUser!.uid, keptAt: Date.now() });
+    } finally { setBusy(false); }
+  }
+  return (
+    <button className={`keep ${e.kept ? 'on' : ''}`} onClick={toggle} disabled={busy || full} data-testid="keep"
+      title={full ? `Kept clips are full (${fmtBytes(st!.keptLimitBytes)})` : undefined}>
+      <svg viewBox="0 0 14 16" aria-hidden><path d="M2 1.5h10v13l-5-3.6-5 3.6z" fill={e.kept ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" /></svg>
+      {full ? 'Kept is full' : e.kept ? 'Kept' : 'Keep'}
+    </button>
   );
 }
 
@@ -114,7 +137,7 @@ function Row({ e, sel, onClick }: { e: PorchEvent; sel: boolean; onClick: () => 
     <button className={`row ${sel ? 'sel' : ''}`} onClick={onClick} data-testid="event-row">
       <span className="th"><Snap path={e.snapshot} /></span>
       <span className="tx">
-        <span className="t"><span className={`dot ${e.kind}`} />{kindName(e.kind)}<span className="time">{clock(e.at)}</span></span>
+        <span className="t"><span className={`dot ${e.kind}`} />{kindName(e.kind)}{e.kept && <svg className="kept-mark" viewBox="0 0 14 16" aria-label="kept"><path d="M2 1.5h10v13l-5-3.6-5 3.6z" fill="currentColor" /></svg>}<span className="time">{clock(e.at)}</span></span>
         <span className="s">{sub}</span>
       </span>
     </button>

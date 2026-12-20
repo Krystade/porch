@@ -9,6 +9,7 @@ export interface EventDoc {
   kind: 'ring' | 'motion'; at: number; camera: string; cameraId: string;
   status: 'recording' | 'ready' | 'failed'; tags: string[];
   snapshot?: string | null; clip?: string | null; durationS?: number; error?: string; endedAt?: number;
+  bytes?: number; kept?: boolean; keptBy?: string; keptAt?: number;
 }
 export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean }
 
@@ -48,14 +49,25 @@ export class Store {
 
   heartbeat(data: Record<string, unknown>) { return this.db.doc('status/recorder').set({ ...data, at: Date.now() }); }
 
-  /** Deletes events (and their files) older than `days`. Returns how many went. */
-  async cleanup(days: number, now = Date.now()): Promise<number> {
-    const old = await this.db.collection('events').where('at', '<', now - days * 86_400_000).get();
-    for (const d of old.docs) {
-      await this.bucket().deleteFiles({ prefix: `events/${d.id}/` }).catch(() => {});
-      await d.ref.delete();
+  /** Deletes events and their files: oldest unkept first while unkept clips use more than `maxBytes`, plus any unkept
+   * event older than `maxDays` (when set). Kept clips are never deleted. Writes the totals to status/storage. */
+  async enforceBudget(o: { maxBytes: number; keptMaxBytes: number; maxDays?: number }, now = Date.now()) {
+    const docs = (await this.db.collection('events').orderBy('at', 'asc').get()).docs;
+    let rolling = 0, kept = 0;
+    for (const d of docs) { const e = d.data() as EventDoc; if (e.kept) kept += e.bytes ?? 0; else rolling += e.bytes ?? 0; }
+    let deleted = 0, oldestAt: number | null = null;
+    for (const d of docs) {
+      const e = d.data() as EventDoc;
+      if (e.kept) continue;
+      const tooOld = o.maxDays != null && e.at < now - o.maxDays * 86_400_000;
+      if (rolling > o.maxBytes || tooOld) {
+        await this.bucket().deleteFiles({ prefix: `events/${d.id}/` }).catch(() => {});
+        await d.ref.delete();
+        rolling -= e.bytes ?? 0; deleted++;
+      } else if (oldestAt == null) oldestAt = e.at;
     }
-    return old.size;
+    await this.db.doc('status/storage').set({ at: now, rollingBytes: rolling, keptBytes: kept, limitBytes: o.maxBytes, keptLimitBytes: o.keptMaxBytes, oldestAt });
+    return { deleted, rollingBytes: rolling, keptBytes: kept };
   }
 
   async invite(email: string, name: string): Promise<{ uid: string; link: string }> {

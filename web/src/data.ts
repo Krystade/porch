@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { collection, doc, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { getDownloadURL, ref } from 'firebase/storage';
 import { db, storage } from './firebase';
-import type { PorchEvent, RecorderStatus } from './types';
+import type { PorchEvent, RecorderStatus, StorageStatus } from './types';
 
 export function useDayEvents(start: number, end: number) {
   const [events, setEvents] = useState<PorchEvent[] | null>(null);
@@ -41,3 +41,11 @@ export function useNow(ms = 30_000) {
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(t); }, [ms]);
   return now;
 }
+
+export function useStorageStatus() {
+  const [s, setS] = useState<StorageStatus | null>(null);
+  useEffect(() => onSnapshot(doc(db, 'status', 'storage'), (d) => setS(d.exists() ? (d.data() as StorageStatus) : null), () => setS(null)), []);
+  return s;
+}
+
+export const fmtBytes = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
