@@ -12,4 +12,6 @@ export interface CameraSource {
   /** Records `seconds` of video + audio into an mp4 at `file`. */
   record(file: string, seconds: number): Promise<void>;
   health(): Promise<CameraHealth>;
+  /** Rings/motion the camera's own service logged after `since` (for visits missed while the recorder was off). */
+  pastEvents?(since: number): Promise<{ kind: EventKind; at: number }[]>;
 }

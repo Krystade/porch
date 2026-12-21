@@ -7,7 +7,7 @@ import { getStorage } from 'firebase-admin/storage';
 export interface StoreConfig { projectId: string; bucket: string; serviceAccountFile?: string }
 export interface EventDoc {
   kind: 'ring' | 'motion'; at: number; camera: string; cameraId: string;
-  status: 'recording' | 'ready' | 'failed'; tags: string[];
+  status: 'recording' | 'ready' | 'failed' | 'missed'; tags: string[];
   snapshot?: string | null; clip?: string | null; durationS?: number; error?: string; endedAt?: number;
   bytes?: number; kept?: boolean; keptBy?: string; keptAt?: number;
 }
@@ -47,6 +47,10 @@ export class Store {
   }
   deleteDoc(path: string) { return this.db.doc(path).delete(); }
 
+  async eventsBetween(from: number, to: number) {
+    return (await this.db.collection('events').where('at', '>=', from).where('at', '<=', to).get()).docs.map((d) => d.data() as EventDoc);
+  }
+  async lastHeartbeat(): Promise<number | null> { return ((await this.db.doc('status/recorder').get()).data()?.at as number) ?? null; }
   heartbeat(data: Record<string, unknown>) { return this.db.doc('status/recorder').set({ ...data, at: Date.now() }); }
 
   /** Deletes events and their files: oldest unkept first while unkept clips use more than `maxBytes`, plus any unkept

@@ -36,9 +36,11 @@ async function main() {
     await store.heartbeat({ cameras, pid: process.pid, startedAt });
   };
   const startedAt = Date.now();
+  const lastBeat = await store.lastHeartbeat().catch(() => null);
   await beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`));   // past this point nothing may throw: a retry would attach twice
   setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
   serveLive(store.db, cams, log);
+  if (lastBeat) for (const c of cams) await rec.backfill(c, lastBeat, startedAt).catch((e) => log(`backfill failed: ${e.message}`));
   await enforce();
   setInterval(enforce, 6 * 3600_000);
   const stop = async () => { log('stopping: finishing clips'); await rec.idle(); process.exit(0); };

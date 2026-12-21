@@ -23,6 +23,7 @@ type Rest = { request<T = any>(o: { url: string; method?: string; json?: unknown
 export class RingCameraSource implements CameraSource {
   private lastPush: Record<string, number> = {};
   private listeners: ((e: CameraEvent) => void)[] = [];
+  rest?: Rest;
   constructor(private cam: RingCamera) {}
   get id() { return String(this.cam.id); }
   get name() { return this.cam.name; }
@@ -50,6 +51,16 @@ export class RingCameraSource implements CameraSource {
     catch { return null; }   // battery cameras refuse snapshots while streaming or too often; the clip still records
   }
   record(file: string, seconds: number) { return this.cam.recordToFile(file, seconds); }
+  async pastEvents(since: number) {
+    if (!this.rest) return [];
+    const h = await this.rest.request<{ items?: { event_type: string; start_time: string }[] }>(
+      { url: `https://api.ring.com/evm/v2/history/devices/${this.id}?limit=100` });
+    return (h.items ?? []).flatMap((e) => {
+      const kind = e.event_type === 'ding' ? 'ring' as const : e.event_type === 'motion' ? 'motion' as const : null;
+      const at = Date.parse(e.start_time);
+      return kind && at > since ? [{ kind, at }] : [];
+    });
+  }
   liveCall() { return this.cam.startLiveCall() as any; }
   async health() {
     const d = this.cam.data as { kind?: string; health?: { latest_signal_strength?: number } };
@@ -71,6 +82,7 @@ export async function ringDoorbells(tokenFile: string, log: (m: string) => void 
   });
   try {
     const cams = (await api.getCameras()).filter((c) => c.isDoorbot).map((c) => new RingCameraSource(c));
+    cams.forEach((c) => { c.rest = api.restClient as unknown as Rest; });
     return { api, cams };
   } catch (e) {
     if (!/does not have any associated locations/.test((e as Error).message)) throw e;
@@ -87,7 +99,9 @@ export async function ringDoorbells(tokenFile: string, log: (m: string) => void 
   for (const d of doorbells) {
     const settings = await rest.request({ url: `https://api.ring.com/devices/v1/devices/${d.id}/settings` }).catch(() => ({}));
     const cam = new RingCamera({ ...d, settings } as any, true, api.restClient, true);
-    raw.push(cam); cams.push(new RingCameraSource(cam));
+    const src = new RingCameraSource(cam);
+    src.rest = rest;
+    raw.push(cam); cams.push(src);
   }
   await (api as any).registerPushReceiver(raw, []).catch(() => {});
   pollHistory(rest, cams);

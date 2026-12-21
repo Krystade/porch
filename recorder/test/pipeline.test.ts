@@ -129,6 +129,22 @@ describe('pipeline', () => {
   });
 });
 
+describe('backfill', () => {
+  it('adds "missed" rows only for visits between the last heartbeat and this start, once', async () => {
+    const rec = new Recorder(store, new Pusher(store, async () => ({ statusCode: 201 }), () => {}), { tmpDir: join(tmpdir(), 'porch-test'), log: () => {} });
+    const T = 1_000_000_000_000, m = 60_000;
+    // Recorded live 10 s after Ring's own start time: must not come back as a "missed" duplicate.
+    await store.createEvent('live', { kind: 'motion', at: T + 40 * m + 10_000, camera: 'Front Door', cameraId: 'c1', status: 'ready', tags: [] });
+    const cam: any = { id: 'c1', name: 'Front Door', pastEvents: async () => [
+      { kind: 'ring', at: T + 15 * m }, { kind: 'motion', at: T + 25 * m }, { kind: 'motion', at: T - m },
+      { kind: 'ring', at: T + 35 * m + 1 }, { kind: 'motion', at: T + 40 * m }] };
+    expect(await rec.backfill(cam, T, T + 50 * m)).toBe(3);
+    expect(await rec.backfill(cam, T, T + 50 * m)).toBe(0);
+    const ev = (await events()).map((e) => `${e.kind}/${e.status}/${(e.at - T) / m | 0}`).sort();
+    expect(ev).toEqual(['motion/missed/25', 'motion/ready/40', 'ring/missed/15', 'ring/missed/35']);
+  });
+});
+
 describe('storage budget', () => {
   const put = async (id: string, at: number, bytes: number, kept = false) => {
     await store.createEvent(id, { kind: 'ring', at, camera: 'Front Door', cameraId: 'x', status: 'ready', tags: [], bytes, ...(kept ? { kept: true } : {}) });

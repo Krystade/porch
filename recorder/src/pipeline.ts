@@ -33,6 +33,25 @@ export class Recorder {
     mkdirSync(o.tmpDir, { recursive: true });
   }
 
+  /** Adds "Not saved" rows for visits the camera logged between `since` (last heartbeat) and `until` (this start). */
+  async backfill(cam: CameraSource, since: number, until: number): Promise<number> {
+    if (!cam.pastEvents) return 0;
+    let n = 0;
+    const have = await this.store.eventsBetween(since - 90_000, until + 90_000);
+    for (const e of await cam.pastEvents(since)) {
+      if (e.at <= since || e.at >= until) continue;
+      // Already recorded (push time and Ring's start time differ by seconds) or already backfilled.
+      if (have.some((h) => h.cameraId === cam.id && h.kind === e.kind && Math.abs(h.at - e.at) < 90_000)) continue;
+      const id = eventId(e.at, cam.id);
+      const doc = { kind: e.kind, at: e.at, camera: cam.name, cameraId: cam.id, status: 'missed' as const, tags: [] };
+      await this.store.createEvent(id, doc);
+      have.push(doc);
+      n++;
+    }
+    if (n) this.log(`backfill: ${n} visit(s) on ${cam.name} while the recorder was off`);
+    return n;
+  }
+
   attach(cam: CameraSource) {
     cam.onEvent((e) => { this.handle(cam, e).catch((err) => this.log(`event on ${cam.name} failed: ${(err as Error).stack}`)); });
   }

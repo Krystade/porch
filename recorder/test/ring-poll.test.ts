@@ -18,7 +18,7 @@ describe('pollActive', () => {
     vi.useFakeTimers();
     const c = cam();
     let active: any[] = [];
-    const rest = { request: async () => active };
+    const rest: any = { request: async () => active };
     const t = pollActive(rest, [c.src], 3000);
     active = [{ id: 1, doorbot_id: 7, kind: 'ding', detection_type: 'human' }, { id: 2, doorbot_id: 99, kind: 'ding' }];
     await vi.advanceTimersByTimeAsync(3000);
@@ -32,7 +32,7 @@ describe('pollActive', () => {
     const c = cam();
     c.push({ android_config: { category: 'com.ring.pn.live-event.ding' }, data: { event: { ding: { id: 'x' } } } });
     expect(c.got).toHaveLength(1);
-    const rest = { request: async () => [{ id: 5, doorbot_id: 7, kind: 'ding' }, { id: 6, doorbot_id: 7, kind: 'motion' }] };
+    const rest: any = { request: async () => [{ id: 5, doorbot_id: 7, kind: 'ding' }, { id: 6, doorbot_id: 7, kind: 'motion' }] };
     const t = pollActive(rest, [c.src], 3000);
     await vi.advanceTimersByTimeAsync(3000);
     clearInterval(t);
@@ -46,7 +46,7 @@ describe('pollHistory', () => {
     const c = cam();
     const now = () => new Date(Date.now()).toISOString();
     let items: any[] = [{ event_id: 'old', event_type: 'motion', start_time: now() }];
-    const rest = { request: async () => ({ items }) };
+    const rest: any = { request: async () => ({ items }) };
     const t = pollHistory(rest, [c.src], 15000);
     await vi.advanceTimersByTimeAsync(0);
     items = [{ event_id: 'm1', event_type: 'motion', start_time: now() }, ...items];
