@@ -184,6 +184,24 @@ describe('enrich', () => {
   });
 });
 
+describe('smart alerts', () => {
+  const dev = (id: string, extra: object) => store.db.doc(`members/u1/devices/${id}`).set({ subscription: { endpoint: `https://push/${id}`, keys: { p256dh: 'x', auth: 'y' } }, rings: true, motion: true, ...extra });
+  it('people-only phones skip plain motion, get it when a person is seen (now or from later labels), once; repeat motion within 2 min is merged', async () => {
+    await dev('all', {}); await dev('ppl', { peopleOnly: true });
+    const got: string[] = [];
+    const cam: any = { id: 'c5', name: 'Front Door', onEvent: () => {}, snapshot: async () => null, health: async () => ({}), record: async () => {},
+      describe: async () => ({ tags: ['person'], names: ['Sam'], description: null }) };
+    const rec = new Recorder(store, new Pusher(store, async (sub, body) => { if (sub.endpoint.startsWith('https://push/')) got.push(`${sub.endpoint.slice(13)}:${JSON.parse(body).title}`); return { statusCode: 201 }; }, () => {}),
+      { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, describeAt: [30], clipSeconds: 0 });
+    const t = Date.now();
+    await (rec as any).handle(cam, { kind: 'motion', at: t });                  // plain motion
+    await (rec as any).handle(cam, { kind: 'motion', at: t + 1000, person: true });   // same visit, a moment later
+    await rec.idle();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(got.sort()).toEqual(['all:Motion at the door', 'ppl:Person at the door']);
+  });
+});
+
 describe('packages and summary', () => {
   it('a package label pushes "delivered" to package phones only, then "still there?" when nobody came by', async () => {
     await store.db.doc('members/u1/devices/p').set({ subscription: { endpoint: 'https://push/pk', keys: { p256dh: 'x', auth: 'y' } }, rings: true, motion: false, packages: true });

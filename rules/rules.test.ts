@@ -76,7 +76,7 @@ describe('firestore', () => {
 describe('alert switches', () => {
   it('packages/summary are optional booleans on a device, nothing else new', async () => {
     const db = as('alice').firestore();
-    await assertSucceeds(setDoc(doc(db, 'members/alice/devices/d9'), { subscription: sub, rings: true, motion: false, packages: true, summary: false }));
+    await assertSucceeds(setDoc(doc(db, 'members/alice/devices/d9'), { subscription: sub, rings: true, motion: false, packages: true, summary: false, peopleOnly: true }));
     await assertSucceeds(setDoc(doc(db, 'members/alice/devices/d8'), { subscription: sub, rings: true, motion: false }));
     await assertFails(setDoc(doc(db, 'members/alice/devices/d7'), { subscription: sub, rings: true, motion: false, packages: 'yes' }));
     await assertFails(setDoc(doc(db, 'members/alice/devices/d6'), { subscription: sub, rings: true, motion: false, everything: true }));

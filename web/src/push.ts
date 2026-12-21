@@ -3,8 +3,8 @@ import { deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { VAPID_PUBLIC_KEY } from './config';
 
-export interface Prefs { rings: boolean; motion: boolean; packages: boolean; summary: boolean }
-export const NO_PREFS: Prefs = { rings: false, motion: false, packages: false, summary: false };
+export interface Prefs { rings: boolean; motion: boolean; peopleOnly: boolean; packages: boolean; summary: boolean }
+export const NO_PREFS: Prefs = { rings: false, motion: false, peopleOnly: false, packages: false, summary: false };
 
 export function pushSupport(): 'ok' | 'home-screen' | 'unsupported' {
   const ios = /iPhone|iPad/.test(navigator.userAgent);
@@ -36,7 +36,7 @@ export async function loadPrefs(uid: string): Promise<Prefs> {
   const d = await getDoc(doc(db, 'members', uid, 'devices', await deviceId(sub.endpoint)));
   if (!d.exists()) return NO_PREFS;
   const x = d.data();
-  return { rings: !!x.rings, motion: !!x.motion, packages: !!x.packages, summary: !!x.summary };
+  return { rings: !!x.rings, motion: !!x.motion, peopleOnly: !!x.peopleOnly, packages: !!x.packages, summary: !!x.summary };
 }
 
 /** Saves the switches; asks for permission and subscribes the first time one turns on. Must run from a tap (iOS). */
@@ -51,7 +51,7 @@ export async function savePrefs(uid: string, p: Prefs): Promise<Prefs> {
   const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64url(VAPID_PUBLIC_KEY) }));
   const j = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
   await setDoc(doc(db, 'members', uid, 'devices', await deviceId(j.endpoint)), {
-    subscription: { endpoint: j.endpoint, keys: { p256dh: j.keys.p256dh, auth: j.keys.auth } }, rings: p.rings, motion: p.motion, packages: p.packages, summary: p.summary,
+    subscription: { endpoint: j.endpoint, keys: { p256dh: j.keys.p256dh, auth: j.keys.auth } }, rings: p.rings, motion: p.motion, peopleOnly: p.peopleOnly, packages: p.packages, summary: p.summary,
     ua: navigator.userAgent.slice(0, 120), updatedAt: Date.now(),
   });
   return p;

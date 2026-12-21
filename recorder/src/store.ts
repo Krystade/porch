@@ -12,7 +12,7 @@ export interface EventDoc {
   names?: string[]; description?: string | null; source?: 'ring' | 'porch';
   bytes?: number; kept?: boolean; keptBy?: string; keptAt?: number;
 }
-export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean }
+export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean; peopleOnly?: boolean }
 
 export class Store {
   readonly db: Firestore;

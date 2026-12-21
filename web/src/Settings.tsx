@@ -35,6 +35,7 @@ export function Settings({ uid, status }: { uid: string; member: { name: string;
         {support === 'unsupported' && <div className="note">This browser can't get alerts.</div>}
         <Switch label="Rings" sub="Someone pressed the doorbell" on={!!prefs?.rings} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('rings')} />
         <Switch label="Motion" sub="Anything moving at the door" on={!!prefs?.motion} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('motion')} />
+        {prefs?.motion && <Switch label="Only people" sub="Skip motion with nobody in it (Ring's labels, during its plan)" on={!!prefs?.peopleOnly} disabled={support !== 'ok' || busy} onClick={() => toggle('peopleOnly')} />}
         <Switch label="Packages" sub="Delivered, and still out there 2 h later" on={!!prefs?.packages} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('packages')} />
         <Switch label="Daily summary" sub="Today at the door, at 9 PM" on={!!prefs?.summary} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('summary')} />
       </div>

@@ -8,6 +8,7 @@ import type { Pusher } from './push.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 
 export interface RecorderOptions {
+  mergeAlertsMs?: number;
   /** How long to wait for the camera service's own clip, and how often to look (ms). */
   cloudWaitMs?: number; cloudPollMs?: number;
   /** Downloads a URL to a file (tests swap it). */
@@ -72,6 +73,8 @@ export class Recorder {
         if (!ev) return;
         const tags = [...new Set([...(ev.tags ?? []), ...d.tags])];
         await this.store.updateEvent(id, { tags, names: d.names, description: d.description });
+        if (kind === 'motion' && tags.includes('person') && !(ev.tags ?? []).includes('person') && ev.status !== 'missed' && this.now() - at < 15 * 60_000)
+          this.pushPerson(id, cam.name, at, d.names.length ? `${d.names.join(' & ')} at the door` : d.description);
         if (tags.includes('package') && !(ev.tags ?? []).includes('package') && ev.status !== 'missed') this.packageArrived(cam, id, at, d.description);
         if (d.description || i >= delays.length - 1) return;   // labels can come before the sentence: keep trying for it
       }
@@ -113,7 +116,7 @@ export class Recorder {
     const a: Active = { id, kind: e.kind, endsAt: this.now() + this.clipSeconds * 1000, tags, done: Promise.resolve() };
     this.active.set(cam.id, a);
     a.done = this.capture(cam, e, a).finally(() => { if (this.active.get(cam.id) === a) this.active.delete(cam.id); });
-    await this.push(e.kind, id, cam.name, e.at);
+    await this.push(e.kind, id, cam.name, e.at, !!e.person);
   }
 
   private async merge(cam: CameraSource, a: Active, e: CameraEvent) {
@@ -125,11 +128,26 @@ export class Recorder {
     if (patch.kind === 'ring') await this.push('ring', a.id, cam.name, e.at);
   }
 
-  private async push(kind: 'ring' | 'motion', id: string, camera: string, at: number) {
+  private lastPush = new Map<string, number>();
+  private personPushed = new Set<string>();
+  /** Single-event alerts: a motion within 2 min of the last alert from this door is the same visit, so it stays quiet.
+   * "People only" phones get motion only once a person is seen (now, or later from the camera service's labels). */
+  private async push(kind: 'ring' | 'motion', id: string, camera: string, at: number, person = false) {
+    const last = this.lastPush.get(camera) ?? 0;
+    this.lastPush.set(camera, this.now());
+    if (kind === 'motion' && this.now() - last < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push motion ${id}: merged with the alert ${Math.round((this.now() - last) / 1000)} s ago`); return; }
+    if (kind === 'motion' && person) this.pushPerson(id, camera, at, null);
     const title = kind === 'ring' ? 'Someone rang' : 'Motion at the door';
     const n = await this.pusher.notify({ kind, title, body: `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` })
       .catch((err) => { this.log(`push failed: ${(err as Error).message}`); return 0; });
     this.log(`push ${kind} ${id}: ${n} device(s)`);
+  }
+
+  private pushPerson(id: string, camera: string, at: number, text: string | null) {
+    if (this.personPushed.has(id)) return;
+    this.personPushed.add(id);
+    this.pusher.notify({ kind: 'person', title: 'Person at the door', body: text ?? `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` })
+      .catch((err) => this.log(`person push failed: ${(err as Error).message}`));
   }
 
   /** Polls for the camera service's own clip of this visit and downloads it. Returns its length in seconds. */
