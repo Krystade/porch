@@ -1,4 +1,5 @@
-// Everything secret lives in recorder/.secrets (gitignored): config.json, service-account.json, ring-token.txt.
+// Everything secret lives in recorder/.secrets (gitignored): config.json, service-account.json, ring-token.txt (+ .bak, the
+// copy before the last rotation), recorder.log (+ .1-.3, rotated at 10 MB).
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

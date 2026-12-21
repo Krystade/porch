@@ -1,0 +1,237 @@
+// Pipeline behaviour that needs no emulator: an in-memory stand-in for the Firestore/Storage store, synthetic ffmpeg
+// footage, no real Ring and no real push.
+import { copyFileSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Pusher } from '../src/push.ts';
+import { runFfmpeg } from '../src/ffmpeg.ts';
+import { Recorder, eventId } from '../src/pipeline.ts';
+import { overKept, planTrim, type EventDoc } from '../src/store.ts';
+
+const err = (msg: string, code: number) => Object.assign(new Error(msg), { code });
+
+class MemStore {
+  docs = new Map<string, any>();
+  devs: any[] = [];
+  /** Failures to inject, counted down per call. `createLands` writes the doc and then fails (a lost response). */
+  fail: { create?: number; createLands?: number; getEvent?: number; addTags?: number } = {};
+  db = {} as any;
+  private take(k: keyof MemStore['fail']) { if (this.fail[k]) { this.fail[k]!--; return true; } return false; }
+  async createEvent(id: string, e: EventDoc) {
+    if (this.take('create')) throw err('14 UNAVAILABLE: no connection', 14);
+    if (this.docs.has(id)) throw err('6 ALREADY_EXISTS: Document already exists', 6);
+    this.docs.set(id, structuredClone(e));
+    if (this.take('createLands')) throw err('4 DEADLINE_EXCEEDED', 4);
+  }
+  async updateEvent(id: string, patch: Record<string, unknown>) {
+    const d = this.docs.get(id);
+    if (!d) throw err('5 NOT_FOUND', 5);
+    Object.assign(d, patch);
+  }
+  async addTags(id: string, tags: string[], extra: Record<string, unknown> = {}) {
+    if (this.take('addTags')) throw err('14 UNAVAILABLE', 14);
+    const d = this.docs.get(id);
+    if (!d) throw err('5 NOT_FOUND', 5);
+    d.tags = [...new Set([...(d.tags ?? []), ...tags])];
+    Object.assign(d, extra);
+  }
+  async getEvent(id: string) {
+    if (this.take('getEvent')) throw err('14 UNAVAILABLE: read failed', 14);
+    return this.docs.has(id) ? structuredClone(this.docs.get(id)) : undefined;
+  }
+  async eventsBetween(from: number, to: number) { return [...this.docs.values()].filter((e) => e.at >= from && e.at <= to).map((e) => structuredClone(e)); }
+  async eventsWithStatus(s: string) { return [...this.docs].filter(([, e]) => e.status === s).map(([id, e]) => ({ id, ...structuredClone(e) })); }
+  async upload(path: string) { return path; }
+  async devices() { return this.devs; }
+  async deleteDoc() {}
+  byKind() { return [...this.docs.values()].map((e) => `${e.kind}/${e.status}`).sort(); }
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'porch-unit-'));
+const src = join(dir, 'ring.mp4');
+beforeAll(async () => { await runFfmpeg(['-f', 'lavfi', '-i', 'testsrc=size=160x160:rate=5', '-t', '1', '-pix_fmt', 'yuv420p', src]); }, 60_000);
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+function setup(o: Record<string, unknown> = {}) {
+  const store = new MemStore();
+  const sent: { to: string; title: string; url: string }[] = [];
+  const logs: string[] = [];
+  const pusher = new Pusher(store as any, async (sub, body) => { const p = JSON.parse(body); sent.push({ to: sub.endpoint.split('/').pop()!, title: p.title, url: p.url }); return { statusCode: 201 }; });
+  const rec = new Recorder(store as any, pusher, { tmpDir: join(dir, 'tmp'), log: (m) => logs.push(m), describeAt: [1e9], clipSeconds: 0, retryDelays: [5, 5],
+    pastTries: [0], cloudPollMs: 5, fetchFile: async (_u, f) => copyFileSync(src, f), ...o });
+  const device = (name: string, extra: object) => store.devs.push({ path: `members/u/devices/${name}`, uid: 'u', subscription: { endpoint: `https://push/${name}`, keys: { p256dh: 'x', auth: 'y' } }, ...extra });
+  return { store, sent, logs, rec, device };
+}
+const camera = (o: Record<string, unknown> = {}): any => {
+  const c: any = { id: 'c1', name: 'Front Door', onEvent: () => {}, snapshot: async () => null, health: async () => ({}), recorded: 0,
+    record: async () => { c.recorded++; }, ...o };
+  return c;
+};
+const ringClip = { url: 'https://ring.example/clip.mp4', durationS: 41 };
+
+describe('unusual activity follows each phone\'s settings', () => {
+  it('Home mode silences unusual motion, "Only people" phones skip it, and an unusual ring still alerts ring phones', async () => {
+    const night = new Date(); night.setHours(3, 0, 0, 0);
+    let mode: 'home' | 'away' = 'home';
+    const { store, sent, rec, device } = setup({ mode: () => mode, now: () => night.getTime() + 60_000 });
+    for (let d = 1; d <= 20; d++) for (const h of [9, 13, 17]) {
+      const t = new Date(night.getTime() - d * 86_400_000); t.setHours(h);
+      store.docs.set(`old-${d}-${h}`, { kind: 'motion', at: t.getTime(), camera: 'Front Door', cameraId: 'c1', status: 'ready', tags: [] });
+    }
+    device('all', { rings: true, motion: true }); device('ppl', { rings: false, motion: true, peopleOnly: true }); device('rings', { rings: true, motion: false });
+    const cam = camera();
+    await rec.handle(cam, { kind: 'motion', at: night.getTime() });
+    await rec.idle();
+    expect(sent).toEqual([]);
+    expect(store.docs.get(eventId(night.getTime(), 'c1'))).toMatchObject({ unusual: true });
+    mode = 'away';
+    await rec.handle(cam, { kind: 'motion', at: night.getTime() + 10 * 60_000 });
+    await rec.idle();
+    expect(sent.map((s) => `${s.to}:${s.title}`)).toEqual(['all:Unusual activity at the door']);
+    sent.length = 0;
+    mode = 'home';
+    const ringAt = night.getTime() + 3 * 3600_000;   // 6 AM: no visits near that hour either
+    await rec.handle(cam, { kind: 'ring', at: ringAt });
+    await rec.idle();
+    expect(sent.map((s) => `${s.to}:${s.title}`).sort()).toEqual(['all:Someone rang — unusual for this time', 'rings:Someone rang — unusual for this time']);
+    expect(sent[0].url).toBe(`/porch/?e=${eventId(ringAt, 'c1')}&live=1`);
+  });
+});
+
+describe('a Firestore error never stops the recorder', () => {
+  it('a failed read while adding Ring\'s labels is logged, and the next try still runs', async () => {
+    const { store, logs, rec } = setup({ describeAt: [10, 60] });
+    const at = Date.now();
+    store.docs.set('v1', { kind: 'motion', at, camera: 'Front Door', cameraId: 'c1', status: 'ready', tags: [] });
+    store.fail.getEvent = 1;
+    rec.enrich(camera({ describe: async () => ({ tags: ['package'], names: [], description: 'A courier leaves a box.' }) }), 'v1', 'motion', at);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(logs).toContain('labels for v1 failed: 14 UNAVAILABLE: read failed');
+    expect(store.docs.get('v1')).toMatchObject({ description: 'A courier leaves a box.', tags: ['package'] });
+  });
+  it('a passing failure creating the event is retried: the visit still records and alerts', async () => {
+    const { store, sent, rec, device } = setup();
+    device('p', { rings: true, motion: true });
+    store.fail.create = 1;
+    const at = Date.now();
+    await rec.handle(camera(), { kind: 'ring', at });
+    await rec.idle();
+    expect(store.docs.has(eventId(at, 'c1'))).toBe(true);
+    expect(sent.map((s) => s.title)).toEqual(['Someone rang']);
+  });
+  it('a create whose reply was lost (the retry finds it there) still records', async () => {
+    const { store, sent, rec, device } = setup();
+    device('p', { rings: true, motion: true });
+    store.fail.createLands = 1;
+    const cam = camera();
+    await rec.handle(cam, { kind: 'ring', at: Date.now() });
+    await rec.idle();
+    expect(cam.recorded).toBe(1);
+    expect(sent).toHaveLength(1);
+  });
+  it('listening failing to save its labels leaves a saved clip ready', async () => {
+    const { store, rec } = setup({ clipSeconds: 1, listen: async () => ({ tags: ['dog'], transcript: null }) });
+    store.fail.addTags = 1;
+    const at = Date.now();
+    await rec.handle(camera({ record: async (f: string) => { copyFileSync(src, f); } }), { kind: 'motion', at });
+    await rec.idle();
+    expect(store.docs.get(eventId(at, 'c1'))).toMatchObject({ status: 'ready', source: 'porch' });
+  });
+});
+
+describe('Ring\'s event list against what is already saved', () => {
+  it('a visit already saved (by time, by Ring id, or as a ring that joined a motion) is not added again', async () => {
+    const { store, sent, rec, device } = setup();
+    device('p', { rings: true, motion: true });
+    const T = Date.now() - 60_000;
+    store.docs.set('a', { kind: 'ring', at: T, camera: 'Front Door', cameraId: 'c1', status: 'ready', tags: [] });
+    store.docs.set('b', { kind: 'motion', at: T - 200_000, camera: 'Front Door', cameraId: 'c1', status: 'ready', tags: [], ringId: 'r-9' });
+    store.docs.set('c', { kind: 'ring', at: T - 120_000, ringAt: T - 110_000, camera: 'Front Door', cameraId: 'c1', status: 'ready', tags: [] });
+    const cam = camera();
+    await rec.handle(cam, { kind: 'ring', at: T + 3_000, via: 'history' });
+    await rec.handle(cam, { kind: 'motion', at: T - 160_000, via: 'history', ringId: 'r-9' });
+    await rec.handle(cam, { kind: 'ring', at: T - 110_000, via: 'history' });
+    await rec.handle(cam, { kind: 'motion', at: T - 120_000, via: 'history' });
+    expect(store.docs.size).toBe(3);
+    expect(sent).toEqual([]);
+    await rec.handle(cam, { kind: 'ring', at: T + 40_000, via: 'history' });   // a second visitor
+    await rec.idle();
+    expect(store.docs.size).toBe(4);
+    expect(sent.map((s) => s.title)).toEqual(['Someone rang']);
+  });
+});
+
+describe('visits heard about late', () => {
+  it('10 min late: a row and Ring\'s own clip (plan on), no alert and no live stream', async () => {
+    const { store, sent, rec, device } = setup();
+    device('p', { rings: true, motion: true });
+    const at = Date.now() - 10 * 60_000;
+    const cam = camera({ cloudRecording: () => true, cloudClip: async () => ringClip });
+    await rec.handle(cam, { kind: 'ring', at, via: 'history', ringId: 'e1' });
+    await rec.idle();
+    expect(sent).toEqual([]);
+    expect(cam.recorded).toBe(0);
+    expect(store.docs.get(eventId(at, 'c1'))).toMatchObject({ kind: 'ring', status: 'ready', source: 'ring', durationS: 41, ringId: 'e1',
+      clip: `events/${eventId(at, 'c1')}/clip.mp4` });
+  });
+  it('10 min late with no Ring plan: "not saved", still no alert', async () => {
+    const { store, sent, rec, device } = setup();
+    device('p', { rings: true, motion: true });
+    const at = Date.now() - 10 * 60_000;
+    const cam = camera();
+    await rec.handle(cam, { kind: 'motion', at, via: 'history' });
+    await rec.idle();
+    expect(sent).toEqual([]);
+    expect(cam.recorded).toBe(0);
+    expect(store.byKind()).toEqual(['motion/missed']);
+  });
+});
+
+describe('while the recorder was off', () => {
+  it('backfill fetches Ring\'s recording when the plan is on; a visit Ring has no clip of stays "not saved"', async () => {
+    const { store, rec } = setup();
+    const T = Date.now() - 3600_000, m = 60_000;
+    const cam = camera({ cloudRecording: () => true, cloudClip: async (_k: string, at: number) => (at === T + 10 * m ? ringClip : null),
+      pastEvents: async () => [{ kind: 'ring', at: T + 10 * m }, { kind: 'motion', at: T + 20 * m }] });
+    expect(await rec.backfill(cam, T, T + 30 * m)).toBe(2);
+    await rec.idle();
+    expect(store.docs.get(eventId(T + 10 * m, 'c1'))).toMatchObject({ status: 'ready', source: 'ring', durationS: 41 });
+    expect(store.docs.get(eventId(T + 20 * m, 'c1'))).toMatchObject({ status: 'missed' });
+  });
+  it('clips the last run left at "recording" are closed: Ring\'s copy with the plan, otherwise failed with the reason', async () => {
+    const { store, rec } = setup();
+    const start = Date.now();
+    store.docs.set('x-planless', { kind: 'motion', at: start - 5 * 60_000, camera: 'Back', cameraId: 'c2', status: 'recording', tags: [] });
+    store.docs.set('y-plan', { kind: 'ring', at: start - 3 * 60_000, camera: 'Front Door', cameraId: 'c1', status: 'recording', tags: [] });
+    store.docs.set('z-now', { kind: 'ring', at: start + 1000, camera: 'Front Door', cameraId: 'c1', status: 'recording', tags: [] });
+    const withPlan = camera({ cloudRecording: () => true, cloudClip: async () => ringClip });
+    const noPlan = camera({ id: 'c2', name: 'Back' });
+    expect(await rec.sweepStuck([withPlan, noPlan], start)).toBe(2);
+    await rec.idle();
+    expect(store.docs.get('x-planless')).toMatchObject({ status: 'failed', error: 'the recorder stopped before the clip finished' });
+    expect(store.docs.get('y-plan')).toMatchObject({ status: 'ready', source: 'ring' });
+    expect(store.docs.get('z-now').status).toBe('recording');
+  });
+});
+
+describe('storage caps', () => {
+  const ev = (id: string, at: number, bytes: number, kept = false) => ({ id, at, bytes, kept });
+  it('once over the cap, trims to 90% of it, oldest unkept first, never a kept clip', () => {
+    const r = planTrim([ev('kept', 1, 400, true), ev('b', 2, 300), ev('c', 3, 300), ev('d', 4, 300)], { maxBytes: 650 }, 10);
+    expect(r).toEqual({ remove: ['b', 'c'], rollingBytes: 300, keptBytes: 400, oldestAt: 4 });
+    expect(r.rollingBytes + 250).toBeLessThan(650);   // the next clip doesn't set off another full scan
+  });
+  it('the hourly snaps count toward the cap', () => {
+    const evs = [ev('a', 1, 300), ev('b', 2, 300), ev('c', 3, 300)];
+    expect(planTrim(evs, { maxBytes: 1000, snapBytes: 100 }, 10).remove).toEqual([]);
+    expect(planTrim(evs, { maxBytes: 1000, snapBytes: 150 }, 10)).toMatchObject({ remove: ['a'], rollingBytes: 750 });
+  });
+  it('kept clips over their cap: the most recently kept are unkept until they fit', () => {
+    expect(overKept([{ id: 'x', bytes: 400, keptAt: 1 }, { id: 'y', bytes: 400, keptAt: 3 }, { id: 'z', bytes: 400, keptAt: 2 }], 900))
+      .toEqual({ undo: ['y'], keptBytes: 800 });
+    expect(overKept([{ id: 'x', bytes: 400, keptAt: 1 }], 900)).toEqual({ undo: [], keptBytes: 400 });
+  });
+});
+
+it('the test clip is real video (guards the Ring-clip tests above)', () => { expect(statSync(src).size).toBeGreaterThan(1000); });

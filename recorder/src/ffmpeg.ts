@@ -17,6 +17,11 @@ export function ffmpegPath(): string {
   return 'ffmpeg';
 }
 
+/** ffmpeg's per-second progress and RTP packet-loss chatter (ring-client-api forwards its recorder's stderr): kept out of
+ * recorder.log, where one clip used to add ~16 KB of it. */
+const NOISE = /(^|\s)frame=\s*\d|^\s*size=\s*\d|RTP: missed|max delay reached|Last message repeated|^\s*video:\d+\S* audio:/;
+export const isFfmpegNoise = (line: string) => NOISE.test(line);
+
 export function runFfmpeg(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
     const p = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-y', ...args], { windowsHide: true });

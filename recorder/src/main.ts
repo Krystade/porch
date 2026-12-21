@@ -1,24 +1,46 @@
-// The always-on recorder: Ring doorbells → Porch. Run hidden at logon (Scheduled Task "PorchRecorder").
-import { appendFileSync } from 'node:fs';
+// The always-on recorder: Ring doorbells → Porch. The Scheduled Task "PorchRecorder" (install-task.ps1) runs it hidden
+// at startup, signed in or not, and starts it again within 5 min if it ever exits.
 import { join } from 'node:path';
-import { loadConfig, paths } from './config.ts';
+import { loadConfig, paths, type Config } from './config.ts';
 import { Store } from './store.ts';
 import { Pusher, vapidSender } from './push.ts';
 import { type Mode, Recorder, eventId } from './pipeline.ts';
-import { ringDoorbells } from './ring.ts';
+import { RingLink, friendlyRingError, ringDoorbells, type RingSetup } from './ring.ts';
 import { serveLive } from './live.ts';
 import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
 import { listener } from './listen.ts';
-import type { CameraSource } from './camera.ts';
+import { fileLog, guardProcess, rateLimited, singleInstance, startWithRetry } from './ops.ts';
 
-const log = (m: string) => { const line = `${new Date().toISOString()} ${m}`; console.log(line); try { appendFileSync(paths.log, line + '\n'); } catch {} };
+const log = fileLog(paths.log);
+guardProcess(log);
 
-async function main() {
-  const cfg = loadConfig();
-  const store = new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount });
+let stop: (() => Promise<void>) | null = null;
+let stopping = false;
+// Windows never sends SIGTERM; SIGBREAK and SIGHUP (console closed) are best-effort. A power cut or `shutdown /t 0`
+// skips them all, which is why each start also closes the clips the last run left unfinished.
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP'] as const) {
+  process.on(sig, () => {
+    if (stopping) return;
+    stopping = true;
+    log(`stopping (${sig}): finishing clips`);
+    void (stop ?? (async () => {}))().finally(() => process.exit(0));
+  });
+}
+
+/** Connects to Ring, then starts everything. A failure before Ring connects leaves nothing running, so it can retry. */
+async function start(store: Store, cfg: Config) {
   if (!cfg.vapid) throw new Error('no VAPID keys: run npm -w recorder run vapid');
-  const pusher = new Pusher(store, vapidSender(cfg.vapid), log);
+  const ring = await ringDoorbells(paths.ringToken, log, new RingLink(log));
+  if (!ring.cams.length) { ring.api.disconnect(); throw new Error('no doorbells on this Ring account (is the Shared User invite accepted?)'); }
+  // From here on everything runs once per process: a retry would attach listeners twice, so nothing is rethrown.
+  try { await run(store, cfg, ring); }
+  catch (e) { log(`setup step failed (not retried): ${(e as Error).stack ?? e}`); }
+}
+
+async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) {
+  const startedAt = Date.now();
+  const pusher = new Pusher(store, vapidSender(cfg.vapid!), log);
   const budget = { maxBytes: (cfg.rollingGB ?? 3) * 1e9, keptMaxBytes: (cfg.keptGB ?? 1) * 1e9, maxDays: cfg.maxDays };
   let rolling = 0, checking = false;
   const enforce = async () => {
@@ -28,25 +50,36 @@ async function main() {
     catch (e) { log(`budget check failed: ${(e as Error).message}`); }
     finally { checking = false; }
   };
-  // A full scan reads every event doc, so it runs every 6 h, or sooner when new clips push the running total past the cap.
+  // A full scan reads every event doc, so it runs every 6 h, or sooner when new clips push the running total past the
+  // cap (it then trims to 90%, so the next clip doesn't set off another).
   const onSaved = (b: number) => { rolling += b; if (rolling > budget.maxBytes) enforce(); };
   let mode: Mode = 'away';
-  store.db.doc('status/mode').onSnapshot((d) => { const m = d.get('mode'); if (m && m !== mode) { mode = m; log(`mode: ${m}`); } }, (e) => log(`mode watch failed: ${e.message}`));
+  const watchMode = () => store.db.doc('status/mode').onSnapshot((d) => { const m = d.get('mode'); if (m && m !== mode) { mode = m; log(`mode: ${m}`); } },
+    (e) => { log(`mode watch failed: ${e.message}; retrying in 1 min`); setTimeout(watchMode, 60_000); });
+  watchMode();
   const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode,
     listen: listener(join(import.meta.dirname, '..', '.models'), log) });
-  const { cams } = await ringDoorbells(paths.ringToken, log);
-  if (!cams.length) throw new Error('no doorbells on this Ring account (is the Shared User invite accepted?)');
+  stop = () => Promise.race([rec.idle(), new Promise<void>((r) => setTimeout(r, 20_000))]);
+
+  const lastBeat = await store.lastHeartbeat().catch(() => null);
+  await rec.sweepStuck(cams, startedAt).catch((e) => log(`closing unfinished clips failed: ${(e as Error).message}`));
   cams.forEach((c) => { rec.attach(c); log(`watching ${c.name} (${c.id})`); });
 
-  const beat = async (cs: CameraSource[]) => {
-    const cameras = await Promise.all(cs.map(async (c) => ({ id: c.id, name: c.name, ...(await c.health().catch(() => ({}))) })));
-    await store.heartbeat({ cameras, pid: process.pid, startedAt });
+  // The heartbeat is the app's "Recorder on". It also says whether Ring answers and Live works (see RecorderStatus).
+  const live = { ok: true, failedAt: null as number | null };
+  const beatFailed = rateLimited(log);
+  const beat = async () => {
+    const cameras = await Promise.all(cams.map(async (c) => ({ id: c.id, name: c.name, ...(await c.health().catch(() => ({}))) })));
+    await store.heartbeat({ cameras, pid: process.pid, startedAt, ...link.status(live) });
   };
-  const startedAt = Date.now();
-  const lastBeat = await store.lastHeartbeat().catch(() => null);
-  await beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`));   // past this point nothing may throw: a retry would attach twice
-  setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
-  serveLive(store.db, cams, log);
+  const heartbeat = () => beat().catch((e) => { beatFailed('beat', `heartbeat failed: ${(e as Error).message}`); });
+  await heartbeat();
+  setInterval(heartbeat, 60_000);
+  // live.ts reports a dead offer listener only through this log line; Live can't connect again until a restart.
+  serveLive(store.db, cams, (m) => {
+    if (/^live listener failed/.test(m)) { live.ok = false; live.failedAt = Date.now(); void heartbeat(); }
+    log(m);
+  });
   scheduleSummary(store, pusher, cfg.appUrl ?? '', log);
   scheduleSnaps(store, cams, log);
   // Visits from the last day that never got Ring's analysis (recorder restarted before it arrived).
@@ -55,20 +88,25 @@ async function main() {
     const c = cams.find((x) => x.id === e.cameraId);
     if (c && e.description === undefined) rec.enrich(c, eventId(e.at, c.id), e.kind, e.at);
   }
-  if (lastBeat) for (const c of cams) await rec.backfill(c, lastBeat, startedAt).catch((e) => log(`backfill failed: ${e.message}`));
+  if (lastBeat) for (const c of cams) await rec.backfill(c, lastBeat, startedAt).catch((e) => log(`backfill failed: ${(e as Error).message}`));
+  // From here Ring's event list is read every few seconds: whatever it lists since this start, or since the last read
+  // that worked, is reported, so a Ring or internet outage of any length loses no visits.
+  watch(startedAt);
   await enforce();
   setInterval(enforce, 6 * 3600_000);
-  const stop = async () => { log('stopping: finishing clips'); await rec.idle(); process.exit(0); };
-  process.on('SIGINT', stop); process.on('SIGTERM', stop);
+  store.watchKept(budget.keptMaxBytes, log);
 }
 
-// Task Scheduler doesn't restart a process that exits with an error code, so startup failures (no internet at logon,
-// Ring briefly down) retry here: 1 min, doubling to 30 min.
-async function run(delay = 60_000) {
-  try { await main(); }
-  catch (e) {
-    log(`recorder could not start: ${(e as Error).stack ?? e}; retrying in ${delay / 60_000} min`);
-    setTimeout(() => run(Math.min(delay * 2, 30 * 60_000)), delay);
-  }
+async function boot() {
+  const lock = await singleInstance(process.env.PORCH_LOCK ?? 'porch-recorder').catch((e) => { log(`single-instance lock unavailable (${(e as Error).message}); running anyway`); return { release: async () => {} }; });
+  if (!lock) { log('another Porch recorder is already running on this PC; this one is exiting'); process.exit(0); }
+  let store: Store | null = null;
+  // No internet at boot, Ring down, a revoked token: retry 1 min, doubling to 10 min. Each failure is also written to
+  // status/recorder (ringOk false, lastError) without a heartbeat, so the app can say why the recorder is off.
+  await startWithRetry(async () => {
+    const cfg = loadConfig();
+    store ??= new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount });
+    await start(store, cfg);
+  }, log, { onFail: (e) => { store?.reportProblem({ ringOk: false, lastError: friendlyRingError(e), lastErrorAt: Date.now() }).catch(() => {}); } });
 }
-run();
+void boot();

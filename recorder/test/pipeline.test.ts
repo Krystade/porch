@@ -23,7 +23,7 @@ const send: SendFn = async (s, body) => {
 };
 
 async function wipe() {
-  for (const c of ['events', 'status']) for (const d of (await store.db.collection(c).get()).docs) await d.ref.delete();
+  for (const c of ['events', 'status', 'snaps']) for (const d of (await store.db.collection(c).get()).docs) await d.ref.delete();
   for (const d of (await store.db.collectionGroup('devices').get()).docs) await d.ref.delete();
 }
 
@@ -272,12 +272,32 @@ describe('storage budget', () => {
     await put('b-old', t + 1, 300);
     await put('c-mid', t + 2, 300);
     await put('d-new', t + 3, 300);
-    const r = await store.enforceBudget({ maxBytes: 650, keptMaxBytes: 1000 });
+    const r = await store.enforceBudget({ maxBytes: 700, keptMaxBytes: 1000 });   // 900 unkept: trims to under 630 (90%)
     expect(r).toEqual({ deleted: 1, rollingBytes: 600, keptBytes: 400 });
     expect((await events()).map((e) => e.id)).toEqual(['a-oldest-kept', 'c-mid', 'd-new']);
     await expect(store.download('events/b-old/snapshot.jpg')).rejects.toThrow();
     const st = (await store.db.doc('status/storage').get()).data()!;
-    expect(st).toMatchObject({ rollingBytes: 600, keptBytes: 400, limitBytes: 650, keptLimitBytes: 1000, oldestAt: t + 2 });
+    expect(st).toMatchObject({ rollingBytes: 600, keptBytes: 400, snapBytes: 0, limitBytes: 700, keptLimitBytes: 1000, oldestAt: t + 2 });
+  });
+  it('the hourly snaps count toward the cap', async () => {
+    const t = Date.now() - 86_400_000;
+    await put('a', t, 300); await put('b', t + 1, 300);
+    await store.db.doc('snaps/s1').set({ at: t, cameraId: 'x', path: 'snaps/s1.jpg', bytes: 150 });
+    expect(await store.enforceBudget({ maxBytes: 700, keptMaxBytes: 1000 })).toEqual({ deleted: 1, rollingBytes: 450, keptBytes: 0 });
+    expect((await store.db.doc('status/storage').get()).data()).toMatchObject({ snapBytes: 150, rollingBytes: 450 });
+  });
+  it('kept clips over their cap: the newest keep is undone on the PC, and the kept total stays current', async () => {
+    const t = Date.now();
+    await put('k1', t, 400, true); await put('k2', t + 1, 400, true);
+    await store.updateEvent('k1', { keptAt: 1 }); await store.updateEvent('k2', { keptAt: 2 });
+    const stop = store.watchKept(1000, () => {});
+    await until(async () => (await store.db.doc('status/storage').get()).data()?.keptBytes === 800);
+    await store.db.doc('events/b-new').set({ kind: 'ring', at: t + 2, camera: 'Front Door', cameraId: 'x', status: 'ready', tags: [], bytes: 400, kept: true, keptAt: 3 });
+    await until(async () => (await store.getEvent('b-new'))?.kept === false);
+    await until(async () => (await store.db.doc('status/storage').get()).data()?.keptBytes === 800);
+    stop();
+    expect((await store.getEvent('k1'))?.kept).toBe(true);
+    expect((await store.getEvent('k2'))?.kept).toBe(true);
   });
   it('under the cap nothing goes; an optional day limit still trims unkept clips', async () => {
     const now = Date.now();
@@ -287,6 +307,19 @@ describe('storage budget', () => {
     expect((await store.enforceBudget({ maxBytes: 1e9, keptMaxBytes: 1e9 })).deleted).toBe(0);
     expect((await store.enforceBudget({ maxBytes: 1e9, keptMaxBytes: 1e9, maxDays: 30 }, now)).deleted).toBe(1);
     expect((await events()).map((e) => e.id)).toEqual(['new', 'old-kept'].sort());
+  });
+});
+
+describe('event docs', () => {
+  it('a second create of the same event fails instead of resetting it', async () => {
+    const doc = { kind: 'ring' as const, at: 1, camera: 'Front Door', cameraId: 'x', status: 'recording' as const, tags: [] };
+    await store.createEvent('same', doc);
+    await store.updateEvent('same', { status: 'ready', clip: 'events/same/clip.mp4' });
+    const { isAlreadyExists } = await import('../src/store.ts');
+    const e = await store.createEvent('same', doc).catch((x) => x);
+    expect(isAlreadyExists(e)).toBe(true);
+    expect(await store.getEvent('same')).toMatchObject({ status: 'ready', clip: 'events/same/clip.mp4' });
+    expect((await store.eventsWithStatus('ready')).map((x) => x.id)).toEqual(['same']);
   });
 });
 
@@ -316,7 +349,7 @@ describe('snapshot capture', () => {
 });
 
 describe('unusual activity alert', () => {
-  it('a 3 AM motion at a daytime door alerts everyone with rings or motion on, even in Home mode and people-only', async () => {
+  it('a 3 AM motion at a daytime door is marked unusual; Home mode keeps it quiet, and in Away only motion phones (not people-only) hear it', async () => {
     const dev = (id: string, extra: object) => store.db.doc(`members/u1/devices/${id}`).set({ subscription: { endpoint: `https://push/${id}`, keys: { p256dh: 'x', auth: 'y' } }, ...extra });
     await dev('ppl', { rings: false, motion: true, peopleOnly: true }); await dev('rings', { rings: true, motion: false }); await dev('none', { rings: false, motion: false });
     const night = new Date(); night.setHours(3, 0, 0, 0);
@@ -326,12 +359,18 @@ describe('unusual activity alert', () => {
     }
     const got: string[] = [];
     const cam: any = { id: 'c7', name: 'Front Door', onEvent: () => {}, snapshot: async () => null, health: async () => ({}), record: async () => {} };
+    let mode = 'home';
     const rec = new Recorder(store, new Pusher(store, async (sub, body) => { if (sub.endpoint.startsWith('https://push/')) got.push(`${sub.endpoint.slice(13)}:${JSON.parse(body).title}`); return { statusCode: 201 }; }, () => {}),
-      { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, describeAt: [1e9], clipSeconds: 0, mode: () => 'home', now: () => night.getTime() + 60_000 } as any);
+      { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, describeAt: [1e9], clipSeconds: 0, mode: () => mode, now: () => night.getTime() + 60_000 } as any);
     await (rec as any).handle(cam, { kind: 'motion', at: night.getTime() });
     await rec.idle();
-    expect(got.sort()).toEqual(['ppl:Unusual activity at the door', 'rings:Unusual activity at the door']);
+    expect(got).toEqual([]);
     expect((await store.db.collection('events').where('unusual', '==', true).get()).size).toBe(1);
+    mode = 'away';
+    await dev('all', { rings: true, motion: true });
+    await (rec as any).handle(cam, { kind: 'motion', at: night.getTime() + 10 * 60_000 });
+    await rec.idle();
+    expect(got).toEqual(['all:Unusual activity at the door']);
   });
 });
 

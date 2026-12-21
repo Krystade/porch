@@ -1,13 +1,15 @@
 // Each ring/motion → event doc → push → 30 s clip (+ snapshot) → Storage. Events on a camera while its clip is
 // still recording join that clip: motion then a ring becomes one "ring" event (and the ring still pushes).
+// A visit heard about late (Ring unreachable, or the recorder off) gets a row and, with Ring's plan, Ring's own clip.
 import { mkdirSync, rmSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CameraEvent, CameraSource } from './camera.ts';
-import type { Store, EventDoc } from './store.ts';
+import type { CameraEvent, CameraSource, EventKind } from './camera.ts';
+import { type Store, type EventDoc, isAlreadyExists } from './store.ts';
 import type { Pusher } from './push.ts';
 import type { Listen } from './listen.ts';
 import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
+import { retry } from './ops.ts';
 
 export type Mode = 'home' | 'away' | 'disarmed';
 export interface RecorderOptions {
@@ -18,6 +20,10 @@ export interface RecorderOptions {
   mergeAlertsMs?: number;
   /** How long to wait for the camera service's own clip, and how often to look (ms). */
   cloudWaitMs?: number; cloudPollMs?: number;
+  /** For a visit that's already over: when to look for the camera service's clip (ms after the first look). */
+  pastTries?: number[];
+  /** Waits between retries of a failed Firestore write (ms). */
+  retryDelays?: number[];
   /** Downloads a URL to a file (tests swap it). */
   fetchFile?: (url: string, file: string) => Promise<void>;
   packageCheckMs?: number;
@@ -26,7 +32,7 @@ export interface RecorderOptions {
   /** Called with the bytes each finished event added to Storage (the budget check runs off it). */
   onSaved?: (bytes: number) => void }
 
-interface Active { id: string; kind: 'ring' | 'motion'; endsAt: number; tags: Set<string>; done: Promise<void> }
+interface Active { id: string; kind: EventKind; endsAt: number; tags: Set<string>; done: Promise<void> }
 
 export function eventId(at: number, camId: string): string {
   const d = new Date(at);
@@ -34,10 +40,34 @@ export function eventId(at: number, camId: string): string {
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}${p(d.getUTCMilliseconds(), 3)}-${camId}`;
 }
 
+/** Push, Ring's active-visits poll and its event list can all report one visit, seconds to a minute apart. It's the same
+ * visit when Ring's id matches, or it's the same kind starting within this long of the other (their clocks differ by a
+ * few seconds). Never by when it arrived: the event list shows a ring about a minute after the push. */
+export const VISIT_SLACK_MS = 15_000;
+export function sameVisit(a: { kind: EventKind; at: number; ringId?: string; ringIds?: string[] }, b: { kind: EventKind; at: number; ringId?: string }) {
+  if (b.ringId && (a.ringId === b.ringId || !!a.ringIds?.includes(b.ringId))) return true;
+  return a.kind === b.kind && Math.abs(a.at - b.at) <= VISIT_SLACK_MS;
+}
+/** sameVisit against a saved event, which may be a motion a ring joined (now kind 'ring', with ringAt). */
+export function savedAs(h: EventDoc, e: { kind: EventKind; at: number; ringId?: string }) {
+  const near = (t?: number) => t != null && Math.abs(t - e.at) <= VISIT_SLACK_MS;
+  return sameVisit(h, e) || (e.kind === 'ring' && near(h.ringAt)) || (e.kind === 'motion' && h.kind === 'ring' && near(h.at));
+}
+
+/** A visit heard about this long after it started is over: it gets a row (Ring's clip with the plan) but no alert, and no
+ * live recording of what is by now an empty porch. */
+export const LATE_MS = 5 * 60_000;
+
 const timeLabel = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const STOPPED_MID_CLIP = 'the recorder stopped before the clip finished';
+/** Ring's recordings are fetched for missed visits from the last day only: after a long outage, re-encoding hundreds of
+ * clips would tie the PC up for hours. */
+const PAST_CLIPS_MS = 86_400_000;
 
 export class Recorder {
   private active = new Map<string, Active>();
+  private past: Promise<void> = Promise.resolve();
   private clipSeconds: number;
   private log: (m: string) => void;
   private now: () => number;
@@ -48,43 +78,114 @@ export class Recorder {
     mkdirSync(o.tmpDir, { recursive: true });
   }
 
-  /** Adds "Not saved" rows for visits the camera logged between `since` (last heartbeat) and `until` (this start). */
+  /** Adds rows for visits the camera logged between `since` (last heartbeat) and `until` (this start): "Not saved", or
+   * Ring's own clip when the plan is on. */
   async backfill(cam: CameraSource, since: number, until: number): Promise<number> {
     if (!cam.pastEvents) return 0;
     let n = 0;
     const have = await this.store.eventsBetween(since - 90_000, until + 90_000);
-    for (const e of await cam.pastEvents(since)) {
+    for (const e of await cam.pastEvents(since) as { kind: EventKind; at: number; ringId?: string }[]) {
       if (e.at <= since || e.at >= until) continue;
       // Already recorded (push time and Ring's start time differ by seconds) or already backfilled.
-      if (have.some((h) => h.cameraId === cam.id && h.kind === e.kind && Math.abs(h.at - e.at) < 90_000)) continue;
-      const id = eventId(e.at, cam.id);
-      const doc = { kind: e.kind, at: e.at, camera: cam.name, cameraId: cam.id, status: 'missed' as const, tags: [] };
-      await this.store.createEvent(id, doc);
-      have.push(doc);
-      this.enrich(cam, id, e.kind, e.at);
-      n++;
+      if (have.some((h) => h.cameraId === cam.id && savedAs(h, e))) continue;
+      const doc = await this.addPast(cam, e.kind, e.at, e.ringId);
+      if (doc) { have.push(doc); n++; }
     }
     if (n) this.log(`backfill: ${n} visit(s) on ${cam.name} while the recorder was off`);
     return n;
   }
 
-  /** Copies the camera service's analysis (labels, names, description) onto the event once it's ready. */
-  enrich(cam: CameraSource, id: string, kind: 'ring' | 'motion', at: number) {
+  /** Clips a previous run left at 'recording' (it stopped mid-clip: a shutdown, crash or power cut). Ring's own recording
+   * replaces them when the plan is on; otherwise they're marked failed, with the reason. */
+  async sweepStuck(cams: CameraSource[], before: number): Promise<number> {
+    const stuck = (await this.store.eventsWithStatus('recording')).filter((e) => e.at < before);
+    const failed = { status: 'failed' as const, error: STOPPED_MID_CLIP, endedAt: this.now() };
+    for (const e of stuck) {
+      const cam = cams.find((c) => c.id === e.cameraId);
+      if (cam?.cloudRecording?.() && cam.cloudClip) this.queuePast(() => this.fetchPast(cam, e.id, e.kind, e.at, failed));
+      else await this.store.updateEvent(e.id, failed).catch((err) => this.log(`could not close ${e.id}: ${(err as Error).message}`));
+    }
+    if (stuck.length) this.log(`${stuck.length} clip(s) left unfinished by the last run`);
+    return stuck.length;
+  }
+
+  /** A row for a visit that's already over. With Ring's plan on, Ring's recording is fetched in the background, one at a
+   * time (visits from the last day); until then, or if Ring has none, it shows as not saved. Null when it already has a row. */
+  private async addPast(cam: CameraSource, kind: EventKind, at: number, ringId?: string): Promise<EventDoc | null> {
+    const id = eventId(at, cam.id);
+    const doc: EventDoc = { kind, at, camera: cam.name, cameraId: cam.id, status: 'missed', tags: [], ...(ringId ? { ringId } : {}) };
+    if (!(await this.create(id, doc))) return null;
+    this.enrich(cam, id, kind, at);
+    if (cam.cloudRecording?.() && cam.cloudClip && this.now() - at < PAST_CLIPS_MS) this.queuePast(() => this.fetchPast(cam, id, kind, at, null));
+    return doc;
+  }
+
+  private queuePast(job: () => Promise<void>) {
+    this.past = this.past.then(job).catch((err) => this.log(`fetching a past clip failed: ${(err as Error).message}`));
+  }
+
+  /** Downloads Ring's recording of a finished visit. `fail` is written when there isn't one (null: leave the row as is). */
+  private async fetchPast(cam: CameraSource, id: string, kind: EventKind, at: number, fail: Partial<EventDoc> | null) {
+    const dir = join(this.o.tmpDir, id);
+    mkdirSync(dir, { recursive: true });
+    const raw = join(dir, 'raw.mp4');
+    try {
+      let c: { url: string; durationS: number } | null = null;
+      // A visit that ended a while ago is either saved at Ring by now or never will be: one look. A recent one gets three.
+      for (const wait of this.o.pastTries ?? (this.now() - at > 10 * 60_000 ? [0] : [0, 20_000, 60_000])) {
+        if (wait) await sleep(wait);
+        c = await cam.cloudClip!(kind, at).catch(() => null);
+        if (c) break;
+      }
+      if (!c) {
+        if (fail) await this.store.updateEvent(id, fail);
+        this.log(`no Ring recording of ${id}`);
+        return;
+      }
+      await (this.o.fetchFile ?? downloadTo)(c.url, raw);
+      await this.saveClip(cam, id, () => kind, raw, dir, { durationS: c.durationS, source: 'ring', snapshot: null, bytes: 0, at, live: false });
+    } catch (err) {
+      if (fail) await this.store.updateEvent(id, fail).catch(() => {});
+      this.log(`Ring's recording of ${id} failed: ${(err as Error).message}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** Creates the event doc, retrying a passing failure. False when it already exists (the same visit, reported twice). */
+  private async create(id: string, doc: EventDoc): Promise<boolean> {
+    let tries = 0;
+    try {
+      await retry(() => { tries++; return this.store.createEvent(id, doc); }, { delays: this.o.retryDelays ?? [1000, 4000], stop: isAlreadyExists });
+      return true;
+    } catch (err) {
+      if (isAlreadyExists(err)) return tries > 1;   // a retry found it: the first attempt landed after all
+      throw err;
+    }
+  }
+
+  /** Copies the camera service's analysis (labels, names, description) onto the event once it's ready. A failed
+   * Firestore read or write is logged and the next attempt still runs. */
+  enrich(cam: CameraSource, id: string, kind: EventKind, at: number) {
     if (!cam.describe) return;
     const delays = this.o.describeAt ?? [45_000, 90_000, 180_000, 360_000];
     let i = 0;
-    const attempt = async () => {
+    /** True when there's nothing more to wait for. */
+    const step = async (): Promise<boolean> => {
       const d = await cam.describe!(kind, at).catch(() => null);
-      if (d && (d.description || d.names.length || d.tags.length)) {
-        const ev = await this.store.getEvent(id);
-        if (!ev) return;
-        const tags = [...new Set([...(ev.tags ?? []), ...d.tags])];
-        await this.store.addTags(id, d.tags, { names: d.names, description: d.description });
-        if (kind === 'motion' && tags.includes('person') && !(ev.tags ?? []).includes('person') && ev.status !== 'missed' && this.now() - at < 15 * 60_000)
-          this.pushPerson(id, cam.name, at, d.names.length ? `${d.names.join(' & ')} at the door` : d.description);
-        if (tags.includes('package') && !(ev.tags ?? []).includes('package') && ev.status !== 'missed') this.packageArrived(cam, id, at, d.description);
-        if (d.description || i >= delays.length - 1) return;   // labels can come before the sentence: keep trying for it
-      }
+      if (!d || !(d.description || d.names.length || d.tags.length)) return false;
+      const ev = await this.store.getEvent(id);
+      if (!ev) return true;
+      const tags = [...new Set([...(ev.tags ?? []), ...d.tags])];
+      await this.store.addTags(id, d.tags, { names: d.names, description: d.description });
+      if (kind === 'motion' && tags.includes('person') && !(ev.tags ?? []).includes('person') && ev.status !== 'missed' && this.now() - at < 15 * 60_000)
+        this.pushPerson(id, cam.name, at, d.names.length ? `${d.names.join(' & ')} at the door` : d.description);
+      if (tags.includes('package') && !(ev.tags ?? []).includes('package') && ev.status !== 'missed') this.packageArrived(cam, id, at, d.description);
+      return !!d.description || i >= delays.length - 1;   // labels can come before the sentence: keep trying for it
+    };
+    const attempt = async () => {
+      try { if (await step()) return; }
+      catch (err) { this.log(`labels for ${id} failed: ${(err as Error).message}`); }
       if (++i < delays.length) setTimeout(attempt, Math.max(0, at + delays[i] - this.now())).unref?.();
     };
     setTimeout(attempt, Math.max(0, at + delays[0] - this.now())).unref?.();
@@ -107,19 +208,30 @@ export class Recorder {
     cam.onEvent((e) => { this.handle(cam, e).catch((err) => this.log(`event on ${cam.name} failed: ${(err as Error).stack}`)); });
   }
 
-  /** Resolves when every running clip has finished (tests, shutdown). */
-  async idle() { await Promise.all([...this.active.values()].map((a) => a.done)); }
+  /** Resolves when every running clip and past-clip fetch has finished (tests, shutdown). */
+  async idle() { await Promise.all([...this.active.values()].map((a) => a.done)); await this.past; }
 
   async handle(cam: CameraSource, e: CameraEvent): Promise<void> {
+    const late = this.now() - e.at > LATE_MS;
     const cur = this.active.get(cam.id);
-    if (cur && this.now() < cur.endsAt) return this.merge(cam, cur, e);
+    if (!late && cur && this.now() < cur.endsAt) return this.merge(cam, cur, e);
 
     const mode = this.o.mode?.() ?? 'away';
     if (e.kind === 'motion' && mode === 'disarmed') { this.log(`motion on ${cam.name} ignored (mode: off)`); return; }
+    if (e.via === 'history' || late) {
+      // Ring's event list repeats what a faster route, a backfill or an earlier run of the recorder already saved.
+      const have = await this.store.eventsBetween(e.at - 120_000, e.at + 120_000).catch(() => null);
+      if (have?.some((h) => h.cameraId === cam.id && savedAs(h, e))) { this.log(`${e.kind} on ${cam.name} via ${e.via}: already saved`); return; }
+    }
+    if (late) {
+      const doc = await this.addPast(cam, e.kind, e.at, e.ringId);
+      this.log(`${e.kind} on ${cam.name} heard ${Math.round((this.now() - e.at) / 60_000)} min late${e.via ? ` via ${e.via}` : ''}: ${doc ? 'saved without an alert' : 'already saved'}`);
+      return;
+    }
     const id = eventId(e.at, cam.id);
     const tags = new Set<string>(e.person ? ['person'] : []);
-    const doc: EventDoc = { kind: e.kind, at: e.at, camera: cam.name, cameraId: cam.id, status: 'recording', tags: [...tags] };
-    await this.store.createEvent(id, doc);
+    const doc: EventDoc = { kind: e.kind, at: e.at, camera: cam.name, cameraId: cam.id, status: 'recording', tags: [...tags], ...(e.ringId ? { ringId: e.ringId } : {}) };
+    if (!(await this.create(id, doc))) { this.log(`${e.kind} on ${cam.name}: event ${id} already exists`); return; }
     this.enrich(cam, id, e.kind, e.at);
     this.log(`${e.kind} on ${cam.name}: event ${id}${e.via ? ` via ${e.via}, ${((Date.now() - e.at) / 1000).toFixed(0)} s after it started` : ""}`);
     const a: Active = { id, kind: e.kind, endsAt: this.now() + this.clipSeconds * 1000, tags, done: Promise.resolve() };
@@ -142,32 +254,28 @@ export class Recorder {
   private history: Promise<number[]> | null = null;
   private seen(at: number) {
     this.history ??= this.store.eventsBetween(this.now() - LEARN_DAYS * DAY, this.now()).then((es) => es.map((e) => e.at), () => []);
-    return this.history.then((h) => { const u = unusualness(at, h, this.now()); h.push(at); return u; });
+    return this.history.then((h) => { const u = unusualness(at, h, this.now()); if (!h.includes(at)) h.push(at); return u; });
   }
   private personPushed = new Set<string>();
   /** Single-event alerts: a motion within 2 min of the last alert from this door is the same visit, so it stays quiet.
-   * "People only" phones get motion only once a person is seen (now, or later from the camera service's labels). */
-  private async push(kind: 'ring' | 'motion', id: string, camera: string, at: number, person = false) {
+   * "People only" phones get motion only once a person is seen (now, or later from the camera service's labels).
+   * A visit that's rare for this time of day says so, but goes to the same phones: Home mode and "Only people" still
+   * hold for unusual motion, and an unusual ring alerts like any ring. */
+  private async push(kind: EventKind, id: string, camera: string, at: number, person = false) {
     const u = await this.seen(at);
-    if (u.unusual) {
-      // Rare for this time of day: everyone with rings or motion on hears it, whatever the mode or "only people".
-      this.lastPush.set(camera, this.now());
-      const n = await this.pusher.notify({ kind: 'unusual', title: kind === 'ring' ? 'Someone rang — unusual for this time' : 'Unusual activity at the door',
-        body: `${camera} · ${timeLabel(at)} · rare at this hour`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` }).catch(() => 0);
-      await this.store.updateEvent(id, { unusual: true }).catch(() => {});
-      this.log(`push unusual ${kind} ${id}: ${n} device(s) (${(u.rate * 14).toFixed(2)} visits per 2 weeks at this hour)`);
-      return;
-    }
-    if (kind === 'motion' && (this.o.mode?.() ?? 'away') === 'home') { this.log(`push motion ${id}: quiet (mode: home)`); return; }
+    if (u.unusual) await this.store.updateEvent(id, { unusual: true }).catch(() => {});
+    const odd = u.unusual ? `, unusual: ${(u.rate * 14).toFixed(2)} visits per 2 weeks at this hour` : '';
+    if (kind === 'motion' && (this.o.mode?.() ?? 'away') === 'home') { this.log(`push motion ${id}: quiet (mode: home${odd})`); return; }
     const last = this.lastPush.get(camera) ?? 0;
     this.lastPush.set(camera, this.now());
     if (kind === 'motion' && this.now() - last < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push motion ${id}: merged with the alert ${Math.round((this.now() - last) / 1000)} s ago`); return; }
     if (kind === 'motion' && person) this.pushPerson(id, camera, at, null);
-    const title = kind === 'ring' ? 'Someone rang' : 'Motion at the door';
+    const title = kind === 'ring' ? (u.unusual ? 'Someone rang — unusual for this time' : 'Someone rang') : (u.unusual ? 'Unusual activity at the door' : 'Motion at the door');
     // A ring alert opens Live, already connecting, so you can answer with Talk.
-    const n = await this.pusher.notify({ kind, title, body: `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}${kind === 'ring' ? '&live=1' : ''}` })
+    const n = await this.pusher.notify({ kind: u.unusual ? 'unusual' : kind, title, body: `${camera} · ${timeLabel(at)}${u.unusual ? ' · rare at this hour' : ''}`, tag: id,
+      url: `${this.o.appUrl ?? '/porch/'}?e=${id}${kind === 'ring' ? '&live=1' : ''}` }, kind)
       .catch((err) => { this.log(`push failed: ${(err as Error).message}`); return 0; });
-    this.log(`push ${kind} ${id}: ${n} device(s)`);
+    this.log(`push ${kind} ${id}: ${n} device(s)${odd}`);
   }
 
   private pushPerson(id: string, camera: string, at: number, text: string | null) {
@@ -177,21 +285,21 @@ export class Recorder {
       .catch((err) => this.log(`person push failed: ${(err as Error).message}`));
   }
 
-  /** Sound labels for the visit; a transcript if it was a ring; "Someone knocked" if a motion turns out to be a knock. */
-  private async hear(cam: CameraSource, a: Active, clip: string, at: number) {
+  /** Sound labels for the visit; a transcript if it was a ring; "Someone knocked" if a live motion turns out to be a knock. */
+  private async hear(cam: CameraSource, id: string, kind: EventKind, clip: string, at: number, live: boolean) {
     if (!this.o.listen) return;
     const t = this.now();
-    const h = await this.o.listen(clip, a.kind === 'ring').catch((err) => { this.log(`listening to ${a.id} failed: ${(err as Error).message}`); return null; });
+    const h = await this.o.listen(clip, kind === 'ring').catch((err) => { this.log(`listening to ${id} failed: ${(err as Error).message}`); return null; });
     if (!h) return;
-    await this.store.addTags(a.id, h.tags, h.transcript ? { transcript: h.transcript } : {});
-    this.log(`heard ${a.id}: ${h.tags.join(', ') || 'nothing notable'}${h.transcript ? `, ${h.transcript.split(' ').length} words` : ''} (${((this.now() - t) / 1000).toFixed(1)} s)`);
-    if (h.tags.includes('knock') && a.kind === 'motion')
-      await this.pusher.notify({ kind: 'knock', title: 'Someone knocked', body: `${cam.name} · ${timeLabel(at)}`, tag: a.id, url: `${this.o.appUrl ?? '/porch/'}?e=${a.id}&live=1` })
-        .then((n) => this.log(`push knock ${a.id}: ${n} device(s)`), (err) => this.log(`knock push failed: ${(err as Error).message}`));
+    await this.store.addTags(id, h.tags, h.transcript ? { transcript: h.transcript } : {});
+    this.log(`heard ${id}: ${h.tags.join(', ') || 'nothing notable'}${h.transcript ? `, ${h.transcript.split(' ').length} words` : ''} (${((this.now() - t) / 1000).toFixed(1)} s)`);
+    if (live && h.tags.includes('knock') && kind === 'motion')
+      await this.pusher.notify({ kind: 'knock', title: 'Someone knocked', body: `${cam.name} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}&live=1` })
+        .then((n) => this.log(`push knock ${id}: ${n} device(s)`), (err) => this.log(`knock push failed: ${(err as Error).message}`));
   }
 
   /** Polls for the camera service's own clip of this visit and downloads it. Returns its length in seconds. */
-  private async waitCloud(cam: CameraSource, e: CameraEvent, kind: 'ring' | 'motion', file: string): Promise<number> {
+  private async waitCloud(cam: CameraSource, e: CameraEvent, kind: EventKind, file: string): Promise<number> {
     const until = this.now() + (this.o.cloudWaitMs ?? 10 * 60_000);
     for (;;) {
       const c = await cam.cloudClip!(kind, e.at).catch(() => null);
@@ -201,14 +309,14 @@ export class Recorder {
       }
       if (!cam.cloudRecording!()) throw new Error("Ring's plan has ended, so Ring didn't record this one");
       if (this.now() > until) throw new Error("Ring didn't save this one");
-      await new Promise((r) => setTimeout(r, this.o.cloudPollMs ?? 15_000));
+      await sleep(this.o.cloudPollMs ?? 15_000);
     }
   }
 
   private async capture(cam: CameraSource, e: CameraEvent, a: Active) {
     const dir = join(this.o.tmpDir, a.id);
     mkdirSync(dir, { recursive: true });
-    const raw = join(dir, 'raw.mp4'), clip = join(dir, 'clip.mp4'), frame = join(dir, 'frame.jpg');
+    const raw = join(dir, 'raw.mp4');
     try {
       // With Ring's plan/trial active, Ring records the whole visit with pre-roll: fetch that instead of streaming
       // our own (no extra battery, no late start). Otherwise the stream starts first: every second it waits is lost.
@@ -224,30 +332,43 @@ export class Recorder {
       if (snapshot) await this.store.updateEvent(a.id, { snapshot });
       const recErr = await rec;
       if (recErr || !existsSync(raw) || statSync(raw).size === 0) {
-        await this.store.updateEvent(a.id, { status: 'failed', error: recErr?.message ?? 'no video came back', endedAt: this.now(), bytes });
+        await this.write(a.id, { status: 'failed', error: recErr?.message ?? 'no video came back', endedAt: this.now(), bytes });
         this.o.onSaved?.(bytes);
         this.log(`clip ${a.id} failed: ${recErr?.message ?? 'empty file'}`);
         return;
       }
-      await faststart(raw, clip);
-      const patch: Record<string, unknown> = { status: 'ready', durationS: cloudDur ?? this.clipSeconds, endedAt: this.now(), source: cloud ? 'ring' : 'porch' };
-      patch.clip = await this.store.upload(`events/${a.id}/clip.mp4`, clip, 'video/mp4');
-      bytes += statSync(clip).size;
-      if (!snapshot) {   // battery doorbells often refuse a snapshot mid-stream: take one from the clip instead
-        await runFfmpeg(['-ss', '1', '-i', clip, '-frames:v', '1', '-q:v', '4', frame]).catch(() => {});
-        if (existsSync(frame)) { patch.snapshot = await this.store.upload(`events/${a.id}/snapshot.jpg`, frame, 'image/jpeg'); bytes += statSync(frame).size; }
-      }
-      patch.bytes = bytes;
-      await this.store.updateEvent(a.id, patch);
-      this.o.onSaved?.(bytes);
-      this.log(`clip ${a.id} saved (${(bytes / 1e6).toFixed(1)} MB)`);
-      await this.hear(cam, a, clip, e.at);
+      await this.saveClip(cam, a.id, () => a.kind, raw, dir, { durationS: cloudDur ?? this.clipSeconds, source: cloud ? 'ring' : 'porch', snapshot, bytes, at: e.at, live: true });
     } catch (err) {
       await this.store.updateEvent(a.id, { status: 'failed', error: (err as Error).message, endedAt: this.now() }).catch(() => {});
       this.log(`clip ${a.id} failed: ${(err as Error).message}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  /** A finished event's last write, retried through a network blip so the row doesn't stay 'recording'. */
+  private write(id: string, patch: Record<string, unknown>) {
+    return retry(() => this.store.updateEvent(id, patch), { delays: this.o.retryDelays ?? [2000, 10_000, 30_000] });
+  }
+
+  /** raw.mp4 → a phone-friendly clip in Storage, a snapshot from it if there's none yet, the row marked ready, then heard. */
+  private async saveClip(cam: CameraSource, id: string, kind: () => EventKind, raw: string, dir: string,
+    o: { durationS: number; source: 'ring' | 'porch'; snapshot: string | null; bytes: number; at: number; live: boolean }) {
+    const clip = join(dir, 'clip.mp4'), frame = join(dir, 'frame.jpg');
+    await faststart(raw, clip);
+    const patch: Record<string, unknown> = { status: 'ready', durationS: o.durationS, endedAt: this.now(), source: o.source };
+    patch.clip = await this.store.upload(`events/${id}/clip.mp4`, clip, 'video/mp4');
+    let bytes = o.bytes + statSync(clip).size;
+    if (!o.snapshot) {   // battery doorbells often refuse a snapshot mid-stream: take one from the clip instead
+      await runFfmpeg(['-ss', '1', '-i', clip, '-frames:v', '1', '-q:v', '4', frame]).catch(() => {});
+      if (existsSync(frame)) { patch.snapshot = await this.store.upload(`events/${id}/snapshot.jpg`, frame, 'image/jpeg'); bytes += statSync(frame).size; }
+    }
+    patch.bytes = bytes;
+    await this.write(id, patch);
+    this.o.onSaved?.(bytes);
+    this.log(`clip ${id} saved (${(bytes / 1e6).toFixed(1)} MB${o.live ? '' : ", Ring's recording"})`);
+    // Listening is extra: a failure here never turns a saved clip into a failed one.
+    await this.hear(cam, id, kind(), clip, o.at, o.live).catch((err) => this.log(`saving what was heard on ${id} failed: ${(err as Error).message}`));
   }
 }
 

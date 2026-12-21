@@ -4,6 +4,8 @@ import type { Device, Store } from './store.ts';
 
 export type PushKind = 'ring' | 'motion' | 'person' | 'package' | 'summary' | 'unusual' | 'knock';
 export interface PushPayload { title: string; body: string; url: string; tag: string; kind: PushKind }
+// 'unusual' is only a fallback: the pipeline sends unusual alerts to the ring or motion audience (Home mode and
+// "Only people" apply to unusual motion too).
 const WANTS: Record<PushKind, (d: Device) => boolean> = {
   ring: (d) => d.rings, motion: (d) => d.motion && !d.peopleOnly, person: (d) => d.motion && !!d.peopleOnly, package: (d) => !!d.packages, summary: (d) => !!d.summary, unusual: (d) => d.rings || d.motion, knock: (d) => d.rings,
 };
@@ -16,9 +18,10 @@ export function vapidSender(keys: { publicKey: string; privateKey: string; subje
 
 export class Pusher {
   constructor(private store: Store, private send: SendFn, private log: (m: string) => void = () => {}) {}
-  /** Sends to every device whose owner wants this kind. Returns how many were sent. */
-  async notify(p: PushPayload): Promise<number> {
-    const devices = (await this.store.devices()).filter(WANTS[p.kind]);
+  /** Sends to every device whose owner wants this kind (or, given `audience`, that kind: an unusual motion goes only to
+   * phones that want motion alerts). Returns how many were sent. */
+  async notify(p: PushPayload, audience: PushKind = p.kind): Promise<number> {
+    const devices = (await this.store.devices()).filter(WANTS[audience]);
     let sent = 0;
     await Promise.all(devices.map(async (d) => {
       try { await this.send(d.subscription, JSON.stringify(p)); sent++; }
