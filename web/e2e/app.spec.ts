@@ -1,5 +1,5 @@
 // Against the seeded emulators (recorder/src/seed-demo.ts): 3 events today (ready ring, ready motion, recording),
-// 2 yesterday (ready ring, failed motion). Synthetic data only. Serial: the last test changes the recorder status.
+// 3 yesterday (failed motion, ready ring, knock). Synthetic data only. Serial: the last test changes the recorder status.
 import { test, expect, type Page } from '@playwright/test';
 
 test.describe.configure({ mode: 'serial' });
@@ -53,7 +53,7 @@ test('yesterday: day nav steps back, a failed clip says why', async ({ page }) =
   await expect(page.locator('.daynav button').last()).toBeDisabled();
   await page.locator('.daynav button').first().click();
   await expect(page.getByTestId('day-title')).toHaveText(/^Yesterday, /);
-  await expect(page.getByTestId('event-row')).toHaveCount(2);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
   await page.getByTestId('event-row').first().click();
   await expect(page.getByTestId('player')).toContainText("Clip didn't save: stream did not start");
   await expect(page.locator('.daynav button').last()).toBeEnabled();
@@ -116,7 +116,7 @@ test('a recorder that stopped checking in shows the offline banner', async ({ pa
 test('search: words match descriptions and names, chips filter, picking a hit opens it on its day', async ({ page }) => {
   await login(page);
   await page.getByTestId('search-open').click();
-  await expect(page.getByTestId('search-hit')).toHaveCount(5);
+  await expect(page.getByTestId('search-hit')).toHaveCount(6);
   await page.getByTestId('search-input').fill('box');
   await expect(page.getByTestId('search-hit')).toHaveCount(1);
   await expect(page.getByTestId('search-hit')).toContainText('Sam leaves a box by the door.');
@@ -178,10 +178,24 @@ test('a ring alert (?live=1) opens Live already connecting, and drops the flag s
   await login(page);
   await expect(page.getByTestId('event-row').first()).toBeVisible();
   await page.goto('./?e=x&live=1');
-  await expect(page.getByTestId('live-frame')).toContainText('Connecting to');
+  // It dialled by itself (headless WebKit has no WebRTC, so there it stops at the browser message instead of connecting).
+  await expect(page.getByTestId('live-frame')).toContainText(/Connecting to|can't do live view/);
   await expect(page).not.toHaveURL(/live=1/);
-  await page.getByTestId('live-stop').click();
   await page.reload();
   await expect(page.getByTestId('event-row').first()).toBeVisible();
   await expect(page.getByTestId('live-frame')).toHaveCount(0);
+});
+
+test('heard: a ring shows what was said, search finds words and knocks, a knock is labelled', async ({ page }) => {
+  await login(page);
+  await page.getByTestId('event-row').nth(2).click();
+  await expect(page.getByTestId('transcript')).toHaveText('“Hi, is Alex home? I brought the charger back.”');
+  await page.getByTestId('search-open').click();
+  await page.getByTestId('search-input').fill('charger');
+  await expect(page.getByTestId('search-hit')).toHaveCount(1);
+  await page.getByTestId('search-input').fill('');
+  await page.getByRole('button', { name: 'Knocks' }).click();
+  await expect(page.getByTestId('search-hit')).toHaveCount(1);
+  await page.getByTestId('search-hit').click();
+  await expect(page.locator('.row.sel')).toContainText('0:30 · Knock');
 });

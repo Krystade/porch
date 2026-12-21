@@ -21,3 +21,9 @@ household opens **https://krystade.github.io/porch/** as a home-screen app to wa
 ## Tests
 `npm run test:rules` · `npm run test:recorder` · `npm -w web test` · `npm run e2e` · `npm run shots` (phone renders).
 All run on the Firebase emulators with synthetic data and a fake camera.
+
+## Listening (optional, local)
+Sound labels (knock, dog, voices, shouting, glass breaking) and transcripts of rings run on the PC's CPU with
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx); audio never leaves the PC. Put the models in `recorder/.models/`:
+`sherpa-onnx-ced-small-audio-tagging-2024-04-19` (release `audio-tagging-models`) and
+`sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming` (release `asr-models`). Without them the recorder skips listening.

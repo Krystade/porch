@@ -25,6 +25,9 @@ try {
   await page.getByTestId('event-row').nth(1).click();
   await page.waitForTimeout(1200);
   await shot('activity-described');
+  await page.getByTestId('event-row').nth(2).click();
+  await page.waitForTimeout(1200);
+  await shot('activity-transcript');
   await page.getByTestId('search-open').click();
   await page.getByTestId('search-input').fill('box');
   await page.waitForTimeout(800);

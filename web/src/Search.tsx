@@ -10,12 +10,13 @@ const CHIPS = [
   { k: 'ring', label: 'Rings', test: (e: PorchEvent) => e.kind === 'ring' },
   { k: 'person', label: 'People', test: (e: PorchEvent) => (e.tags ?? []).includes('person') || !!e.names?.length },
   { k: 'package', label: 'Packages', test: (e: PorchEvent) => (e.tags ?? []).includes('package') },
+  { k: 'knock', label: 'Knocks', test: (e: PorchEvent) => (e.tags ?? []).includes('knock') },
   { k: 'kept', label: 'Kept', test: (e: PorchEvent) => !!e.kept },
 ] as const;
 
 /** Everything a visit can be found by, lower-cased. */
 export const haystack = (e: PorchEvent) =>
-  [e.kind === 'ring' ? 'ring rang doorbell' : 'motion', ...(e.tags ?? []), ...(e.names ?? []), e.description ?? '', e.camera].join(' ').toLowerCase();
+  [e.kind === 'ring' ? 'ring rang doorbell' : 'motion', ...(e.tags ?? []), ...(e.tags ?? []).map((t) => (t === 'glass' ? 'glass breaking' : t)), ...(e.names ?? []), e.description ?? '', e.transcript ?? '', e.camera].join(' ').toLowerCase();
 
 export function matches(e: PorchEvent, q: string, chip: string | null) {
   const c = CHIPS.find((x) => x.k === chip);
@@ -60,7 +61,7 @@ export function Search({ onPick, onClose }: { onPick: (e: PorchEvent) => void; o
 
 function Hit({ e, onClick }: { e: PorchEvent; onClick: () => void }) {
   const url = useFileUrl(e.snapshot);
-  const sub = e.description ?? (e.names?.length ? e.names.join(' & ') : (e.tags ?? []).join(' · ') || (e.kind === 'ring' ? 'Ring' : 'Motion'));
+  const sub = e.description ?? (e.transcript ? `“${e.transcript}”` : null) ?? (e.names?.length ? e.names.join(' & ') : (e.tags ?? []).join(' · ') || (e.kind === 'ring' ? 'Ring' : 'Motion'));
   return (
     <button className="row" onClick={onClick} data-testid="search-hit">
       <span className="th"><span className="snap">{url ? <img src={url} alt="" /> : null}</span></span>

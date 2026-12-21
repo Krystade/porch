@@ -10,13 +10,16 @@ import { Search } from './Search';
 import { useMode, useDaySnaps, type Snap as SnapDoc } from './data';
 
 const kindName = (k: PorchEvent['kind']) => (k === 'ring' ? 'Ring' : 'Motion');
-const TAG_NAMES: Record<string, string> = { person: 'Person', package: 'Package', vehicle: 'Vehicle', animal: 'Animal' };
+const TAG_NAMES: Record<string, string> = { person: 'Person', package: 'Package', vehicle: 'Vehicle', animal: 'Animal', knock: 'Knock', dog: 'Dog', voices: 'Voices', shouting: 'Shouting', glass: 'Glass breaking' };
+/** Sounds heard in the clip, in the order they matter. */
+const SOUND_TAGS = ['knock', 'shouting', 'glass', 'dog'];
 /** "Sam", "Sam · package", "Person", "Person · package": named faces (Ring Familiar Faces) beat the generic label. */
 export const who = (e: PorchEvent) => {
   const t = e.tags ?? [];
   const names = e.names ?? [];
   const parts = names.length ? [names.join(' & ')] : t.includes('person') ? ['Person'] : [];
   for (const k of ['package', 'vehicle', 'animal']) if (t.includes(k)) parts.push(parts.length ? k : TAG_NAMES[k]);
+  for (const k of SOUND_TAGS) if (t.includes(k)) parts.push(parts.length ? TAG_NAMES[k].toLowerCase() : TAG_NAMES[k]);
   return parts.length ? parts.join(' · ') : null;
 };
 
@@ -150,6 +153,7 @@ function Player({ e }: { e: PorchEvent | null }) {
       {e.status === 'ready' && <KeepButton e={e} />}
       {e.status === 'ready' && clip && <ShareButton e={e} url={clip} />}
       {e.description && <p className="pdesc" data-testid="desc">{e.description}</p>}
+      {e.transcript && <p className="pdesc said" data-testid="transcript">“{e.transcript}”</p>}
     </div>
   );
 }

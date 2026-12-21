@@ -5,11 +5,14 @@ import { join } from 'node:path';
 import type { CameraEvent, CameraSource } from './camera.ts';
 import type { Store, EventDoc } from './store.ts';
 import type { Pusher } from './push.ts';
+import type { Listen } from './listen.ts';
 import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 
 export type Mode = 'home' | 'away' | 'disarmed';
 export interface RecorderOptions {
+  /** Hears a saved clip (sound labels; a transcript for rings). */
+  listen?: Listen | null;
   /** Household mode (Ring's Modes): home = motion saved but silent; away = every alert; disarmed = motion ignored. */
   mode?: () => Mode;
   mergeAlertsMs?: number;
@@ -76,7 +79,7 @@ export class Recorder {
         const ev = await this.store.getEvent(id);
         if (!ev) return;
         const tags = [...new Set([...(ev.tags ?? []), ...d.tags])];
-        await this.store.updateEvent(id, { tags, names: d.names, description: d.description });
+        await this.store.addTags(id, d.tags, { names: d.names, description: d.description });
         if (kind === 'motion' && tags.includes('person') && !(ev.tags ?? []).includes('person') && ev.status !== 'missed' && this.now() - at < 15 * 60_000)
           this.pushPerson(id, cam.name, at, d.names.length ? `${d.names.join(' & ')} at the door` : d.description);
         if (tags.includes('package') && !(ev.tags ?? []).includes('package') && ev.status !== 'missed') this.packageArrived(cam, id, at, d.description);
@@ -174,6 +177,19 @@ export class Recorder {
       .catch((err) => this.log(`person push failed: ${(err as Error).message}`));
   }
 
+  /** Sound labels for the visit; a transcript if it was a ring; "Someone knocked" if a motion turns out to be a knock. */
+  private async hear(cam: CameraSource, a: Active, clip: string, at: number) {
+    if (!this.o.listen) return;
+    const t = this.now();
+    const h = await this.o.listen(clip, a.kind === 'ring').catch((err) => { this.log(`listening to ${a.id} failed: ${(err as Error).message}`); return null; });
+    if (!h) return;
+    await this.store.addTags(a.id, h.tags, h.transcript ? { transcript: h.transcript } : {});
+    this.log(`heard ${a.id}: ${h.tags.join(', ') || 'nothing notable'}${h.transcript ? `, ${h.transcript.split(' ').length} words` : ''} (${((this.now() - t) / 1000).toFixed(1)} s)`);
+    if (h.tags.includes('knock') && a.kind === 'motion')
+      await this.pusher.notify({ kind: 'knock', title: 'Someone knocked', body: `${cam.name} · ${timeLabel(at)}`, tag: a.id, url: `${this.o.appUrl ?? '/porch/'}?e=${a.id}&live=1` })
+        .then((n) => this.log(`push knock ${a.id}: ${n} device(s)`), (err) => this.log(`knock push failed: ${(err as Error).message}`));
+  }
+
   /** Polls for the camera service's own clip of this visit and downloads it. Returns its length in seconds. */
   private async waitCloud(cam: CameraSource, e: CameraEvent, kind: 'ring' | 'motion', file: string): Promise<number> {
     const until = this.now() + (this.o.cloudWaitMs ?? 10 * 60_000);
@@ -225,6 +241,7 @@ export class Recorder {
       await this.store.updateEvent(a.id, patch);
       this.o.onSaved?.(bytes);
       this.log(`clip ${a.id} saved (${(bytes / 1e6).toFixed(1)} MB)`);
+      await this.hear(cam, a, clip, e.at);
     } catch (err) {
       await this.store.updateEvent(a.id, { status: 'failed', error: (err as Error).message, endedAt: this.now() }).catch(() => {});
       this.log(`clip ${a.id} failed: ${(err as Error).message}`);

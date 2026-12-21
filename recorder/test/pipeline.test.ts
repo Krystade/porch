@@ -64,7 +64,7 @@ describe('pipeline', () => {
     expect(clip.indexOf('moov')).toBeLessThan(clip.indexOf('mdat'));   // faststart: playable before it fully loads
     expect((await store.download(e.snapshot)).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
     expect(sent.map((s) => s.endpoint).sort()).toEqual([sub('alice').endpoint, sub('bob').endpoint]);
-    expect(sent[0].body).toMatchObject({ kind: 'ring', title: 'Someone rang', tag: e.id, url: `/porch/?e=${e.id}` });
+    expect(sent[0].body).toMatchObject({ kind: 'ring', title: 'Someone rang', tag: e.id, url: `/porch/?e=${e.id}&live=1` });
   });
 
   it('motion only pushes to people who turned motion on', async () => {
@@ -332,5 +332,32 @@ describe('unusual activity alert', () => {
     await rec.idle();
     expect(got.sort()).toEqual(['ppl:Unusual activity at the door', 'rings:Unusual activity at the door']);
     expect((await store.db.collection('events').where('unusual', '==', true).get()).size).toBe(1);
+  });
+});
+
+describe('hearing clips', () => {
+  it('adds sound labels and a ring transcript; a knock on a motion alerts ring phones like a ring; listening never fails the clip', async () => {
+    await store.db.doc('members/u1/devices/r').set({ subscription: { endpoint: 'https://push/r', keys: { p256dh: 'x', auth: 'y' } }, rings: true, motion: false });
+    const got: string[] = [];
+    const heardWith: boolean[] = [];
+    const cam: any = { id: 'c3', name: 'Front Door', onEvent: () => {}, snapshot: async () => null, health: async () => ({}),
+      record: async (f: string) => { await runFfmpeg(['-f', 'lavfi', '-i', 'testsrc=size=160x160:rate=5', '-t', '1', '-pix_fmt', 'yuv420p', f]); } };
+    let n = 0;
+    const rec = new Recorder(store, new Pusher(store, async (sub, body) => { if (sub.endpoint === 'https://push/r') got.push(JSON.parse(body).title); return { statusCode: 201 }; }, () => {}), {
+      tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, describeAt: [1e9], clipSeconds: 1, mergeAlertsMs: 0,
+      listen: async (_clip, transcribe) => { heardWith.push(transcribe); if (++n === 3) throw new Error('model gone');
+        return transcribe ? { tags: ['voices'], transcript: 'package for 12' } : { tags: ['knock', 'dog'], transcript: null }; },
+    });
+    const t = Date.now();
+    await (rec as any).handle(cam, { kind: 'ring', at: t }); await rec.idle();
+    await (rec as any).handle(cam, { kind: 'motion', at: t + 60_000 }); await rec.idle();
+    await (rec as any).handle(cam, { kind: 'motion', at: t + 120_000 }); await rec.idle();
+    const es = (await events()).sort((a, b) => a.at - b.at);
+    expect(heardWith).toEqual([true, false, false]);
+    expect(es[0]).toMatchObject({ kind: 'ring', transcript: 'package for 12', status: 'ready' });
+    expect(es[0].tags).toContain('voices');
+    expect(es[1].tags).toEqual(expect.arrayContaining(['knock', 'dog']));
+    expect(es[2]).toMatchObject({ status: 'ready' });
+    expect(got).toEqual(['Someone rang', 'Someone knocked']);
   });
 });

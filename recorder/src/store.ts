@@ -9,7 +9,7 @@ export interface EventDoc {
   kind: 'ring' | 'motion'; at: number; camera: string; cameraId: string;
   status: 'recording' | 'ready' | 'failed' | 'missed'; tags: string[];
   snapshot?: string | null; clip?: string | null; durationS?: number; error?: string; endedAt?: number;
-  names?: string[]; description?: string | null; source?: 'ring' | 'porch'; unusual?: boolean;
+  names?: string[]; description?: string | null; source?: 'ring' | 'porch'; unusual?: boolean; transcript?: string | null;
   bytes?: number; kept?: boolean; keptBy?: string; keptAt?: number;
 }
 export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean; peopleOnly?: boolean }
@@ -50,6 +50,10 @@ export class Store {
 
   async eventsBetween(from: number, to: number) {
     return (await this.db.collection('events').where('at', '>=', from).where('at', '<=', to).get()).docs.map((d) => d.data() as EventDoc);
+  }
+  /** Adds labels without overwriting ones another step added meanwhile. */
+  addTags(id: string, tags: string[], extra: Record<string, unknown> = {}) {
+    return this.db.doc(`events/${id}`).update({ ...(tags.length ? { tags: FieldValue.arrayUnion(...tags) } : {}), ...extra });
   }
   async lastHeartbeat(): Promise<number | null> { return ((await this.db.doc('status/recorder').get()).data()?.at as number) ?? null; }
   heartbeat(data: Record<string, unknown>) { return this.db.doc('status/recorder').set({ ...data, at: Date.now() }); }

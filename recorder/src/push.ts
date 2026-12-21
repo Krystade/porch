@@ -2,10 +2,10 @@
 import webpush from 'web-push';
 import type { Device, Store } from './store.ts';
 
-export type PushKind = 'ring' | 'motion' | 'person' | 'package' | 'summary' | 'unusual';
+export type PushKind = 'ring' | 'motion' | 'person' | 'package' | 'summary' | 'unusual' | 'knock';
 export interface PushPayload { title: string; body: string; url: string; tag: string; kind: PushKind }
 const WANTS: Record<PushKind, (d: Device) => boolean> = {
-  ring: (d) => d.rings, motion: (d) => d.motion && !d.peopleOnly, person: (d) => d.motion && !!d.peopleOnly, package: (d) => !!d.packages, summary: (d) => !!d.summary, unusual: (d) => d.rings || d.motion,
+  ring: (d) => d.rings, motion: (d) => d.motion && !d.peopleOnly, person: (d) => d.motion && !!d.peopleOnly, package: (d) => !!d.packages, summary: (d) => !!d.summary, unusual: (d) => d.rings || d.motion, knock: (d) => d.rings,
 };
 export type SendFn = (sub: Device['subscription'], body: string) => Promise<{ statusCode: number }>;
 

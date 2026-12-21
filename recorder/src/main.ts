@@ -1,5 +1,6 @@
 // The always-on recorder: Ring doorbells → Porch. Run hidden at logon (Scheduled Task "PorchRecorder").
 import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { loadConfig, paths } from './config.ts';
 import { Store } from './store.ts';
 import { Pusher, vapidSender } from './push.ts';
@@ -8,6 +9,7 @@ import { ringDoorbells } from './ring.ts';
 import { serveLive } from './live.ts';
 import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
+import { listener } from './listen.ts';
 import type { CameraSource } from './camera.ts';
 
 const log = (m: string) => { const line = `${new Date().toISOString()} ${m}`; console.log(line); try { appendFileSync(paths.log, line + '\n'); } catch {} };
@@ -30,7 +32,8 @@ async function main() {
   const onSaved = (b: number) => { rolling += b; if (rolling > budget.maxBytes) enforce(); };
   let mode: Mode = 'away';
   store.db.doc('status/mode').onSnapshot((d) => { const m = d.get('mode'); if (m && m !== mode) { mode = m; log(`mode: ${m}`); } }, (e) => log(`mode watch failed: ${e.message}`));
-  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode });
+  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode,
+    listen: listener(join(import.meta.dirname, '..', '.models'), log) });
   const { cams } = await ringDoorbells(paths.ringToken, log);
   if (!cams.length) throw new Error('no doorbells on this Ring account (is the Shared User invite accepted?)');
   cams.forEach((c) => { rec.attach(c); log(`watching ${c.name} (${c.id})`); });

@@ -33,10 +33,11 @@ const today = new Date(now); today.setHours(0, 0, 0, 0);
 const sofar = (f: number) => today.getTime() + Math.floor((now - 60_000 - today.getTime()) * f);
 const yday = (h: number, m: number) => { const d = new Date(today); d.setDate(d.getDate() - 1); d.setHours(h, m); return d.getTime(); };
 const evs = [
-  { kind: 'ring', at: sofar(0.3), status: 'ready', tags: ['person'] },
+  { kind: 'ring', at: sofar(0.3), status: 'ready', tags: ['person', 'voices'], transcript: 'Hi, is Alex home? I brought the charger back.' },
   { kind: 'motion', at: sofar(0.7), status: 'ready', tags: ['person', 'package'], names: ['Sam'], description: 'Sam leaves a box by the door.' },
   { kind: 'motion', at: now - 20_000, status: 'recording', tags: [] },
   { kind: 'ring', at: yday(18, 15), status: 'ready', tags: ['person'] },
+  { kind: 'motion', at: yday(12, 40), status: 'ready', tags: ['knock'] },
   { kind: 'motion', at: yday(20, 52), status: 'failed', tags: [], error: 'stream did not start', unusual: true },
 ] as const;
 for (const e of evs) {
@@ -44,7 +45,7 @@ for (const e of evs) {
   const snapshot = await store.upload(`events/${id}/snapshot.jpg`, snap, 'image/jpeg');
   const clip = e.status === 'ready' ? await store.upload(`events/${id}/clip.mp4`, clipFile, 'video/mp4') : null;
   await store.createEvent(id, { kind: e.kind, at: e.at, camera: 'Front Door', cameraId: 'fake-1', status: e.status, tags: [...e.tags], snapshot, clip,
-    ...(e.status === 'ready' ? { durationS: 30, bytes: 6_200_000 } : {}), ...('error' in e ? { error: e.error } : {}), ...('unusual' in e ? { unusual: true } : {}),
+    ...(e.status === 'ready' ? { durationS: 30, bytes: 6_200_000 } : {}), ...('error' in e ? { error: e.error } : {}), ...('unusual' in e ? { unusual: true } : {}), ...('transcript' in e ? { transcript: e.transcript } : {}),
     ...('names' in e ? { names: [...e.names], description: e.description } : {}) });
 }
 // Hourly snapshots: yesterday 8 AM to 8 PM (13), so the e2e count is fixed.
