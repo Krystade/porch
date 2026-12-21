@@ -128,3 +128,18 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 /* Ring video is square: the player is 4:3, trimming a little top and bottom (the floor, where packages sit, stays). */
 .player .snap { aspect-ratio:4/3; }
 .player .snap img { object-position:50% 60%; }
+
+/* search + share */
+.acts { display:flex; gap:10px; align-items:center; }
+.iconbtn { width:36px; height:36px; border-radius:18px; background:var(--card2); display:grid; place-items:center; color:var(--label); }
+.iconbtn svg { width:17px; height:17px; }
+.share { position:absolute; right:92px; top:8px; width:30px; height:26px; display:grid; place-items:center; color:#fff; background:rgba(0,0,0,.55); border-radius:14px; }
+.share svg { width:13px; height:15px; }
+.search { min-height:100vh; }
+.sbar { position:sticky; top:0; z-index:5; display:flex; gap:10px; align-items:center; padding:calc(var(--top) + 10px) 16px 10px; background:#000; }
+.sbar input { flex:1; min-width:0; background:var(--card2); border:0; border-radius:10px; padding:9px 12px; color:var(--label); font-size:16px; }
+.sbar .cancel { color:var(--tint); font-size:16px; }
+.chips { display:flex; gap:8px; padding:0 16px 10px; overflow-x:auto; }
+.chips button { padding:6px 13px; border-radius:16px; background:var(--card2); font-size:14px; font-weight:600; white-space:nowrap; }
+.chips button.on { background:var(--tint); color:#fff; }
+.clamp { display:-webkit-box !important; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }

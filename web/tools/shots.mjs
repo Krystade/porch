@@ -22,6 +22,14 @@ try {
   await page.getByTestId('clip').waitFor();
   await page.waitForTimeout(1500);
   await shot('activity-clip');
+  await page.getByTestId('event-row').nth(1).click();
+  await page.waitForTimeout(1200);
+  await shot('activity-described');
+  await page.getByTestId('search-open').click();
+  await page.getByTestId('search-input').fill('box');
+  await page.waitForTimeout(800);
+  await shot('search');
+  await page.getByRole('button', { name: 'Cancel' }).click();
   await page.locator('.daynav button').first().click();
   await page.getByTestId('event-row').first().click();
   await page.waitForTimeout(1200);

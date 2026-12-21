@@ -112,3 +112,29 @@ test('a recorder that stopped checking in shows the offline banner', async ({ pa
   await expect(page.getByRole('alert')).toContainText('PC recorder offline since');
   await expect(page.getByTestId('recorder-state')).toHaveText('Recorder offline');
 });
+
+test('search: words match descriptions and names, chips filter, picking a hit opens it on its day', async ({ page }) => {
+  await login(page);
+  await page.getByTestId('search-open').click();
+  await expect(page.getByTestId('search-hit')).toHaveCount(5);
+  await page.getByTestId('search-input').fill('box');
+  await expect(page.getByTestId('search-hit')).toHaveCount(1);
+  await expect(page.getByTestId('search-hit')).toContainText('Sam leaves a box by the door.');
+  await page.getByTestId('search-input').fill('');
+  await page.getByRole('button', { name: 'Rings' }).click();
+  await expect(page.getByTestId('search-hit')).toHaveCount(2);
+  await page.getByTestId('search-input').fill('zebra');
+  await expect(page.getByText('No visits match in the last 30 days.')).toBeVisible();
+  await page.getByTestId('search-input').fill('sam');
+  await page.getByRole('button', { name: 'Rings' }).click();
+  await page.getByTestId('search-hit').click();
+  await expect(page.getByTestId('desc')).toHaveText('Sam leaves a box by the door.');
+  await expect(page.getByTestId('day-title')).toHaveText(/^Today, /);
+});
+
+test('a saved clip has a share button; a recording one does not', async ({ page }) => {
+  await login(page);
+  await expect(page.getByTestId('share')).toHaveCount(0);
+  await page.getByTestId('event-row').nth(1).click();
+  await expect(page.getByTestId('share')).toBeVisible();
+});

@@ -6,6 +6,7 @@ import { useDayEvents, useFileUrl, useNow, useStorageStatus, fmtBytes } from './
 import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } from './time';
 import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
+import { Search } from './Search';
 
 const kindName = (k: PorchEvent['kind']) => (k === 'ring' ? 'Ring' : 'Motion');
 const TAG_NAMES: Record<string, string> = { person: 'Person', package: 'Package', vehicle: 'Vehicle', animal: 'Animal' };
@@ -32,6 +33,7 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
   const cur = useMemo(() => events?.find((e) => e.id === sel) ?? events?.[0] ?? null, [events, sel]);
   const rec = recorderState(status, now);
   const cam = status?.cameras?.[0];
+  const [searching, setSearching] = useState(false);
 
   // A push opened the app with ?e=<id>: jump to that event's day.
   useEffect(() => {
@@ -40,6 +42,7 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
     if (m) setDay(startOfDay(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6])));
   }, []);
 
+  if (searching) return <Search onClose={() => setSearching(false)} onPick={(e) => { setDay(startOfDay(e.at)); setSel(e.id); setSearching(false); window.scrollTo({ top: 0 }); }} />;
   return (
     <div className="activity">
       <div className="top">
@@ -51,7 +54,12 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
               {rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
             </div>
           </div>
-          <button className="livebtn" onClick={onLive}><i />Live</button>
+          <div className="acts">
+            <button className="iconbtn" onClick={() => setSearching(true)} aria-label="Search visits" data-testid="search-open">
+              <svg viewBox="0 0 20 20" aria-hidden><circle cx="8.5" cy="8.5" r="5.75" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M13 13l4.5 4.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+            </button>
+            <button className="livebtn" onClick={onLive}><i />Live</button>
+          </div>
         </div>
         <Player e={cur} />
       </div>
@@ -105,8 +113,29 @@ function Player({ e }: { e: PorchEvent | null }) {
       {e.status === 'failed' && <span className="recbadge fail">Clip didn't save{e.error ? `: ${e.error}` : ''}</span>}
       {e.status === 'missed' && <span className="recbadge fail">Not saved — the recorder was off</span>}
       {e.status === 'ready' && <KeepButton e={e} />}
+      {e.status === 'ready' && clip && <ShareButton e={e} url={clip} />}
       {e.description && <p className="pdesc" data-testid="desc">{e.description}</p>}
     </div>
+  );
+}
+
+/** Share sheet with the mp4 itself (Messages, Files, Photos via "Save Video"); a plain download where sharing files isn't supported. */
+function ShareButton({ e, url }: { e: PorchEvent; url: string }) {
+  const [busy, setBusy] = useState(false);
+  const name = `porch-${e.id.slice(0, 15)}.mp4`;
+  async function share() {
+    setBusy(true);
+    try {
+      const blob = await (await fetch(url)).blob();
+      const file = new File([blob], name, { type: 'video/mp4' });
+      if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: `${kindName(e.kind)} · ${clock(e.at)}` });
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10_000); }
+    } catch { /* cancelled */ } finally { setBusy(false); }
+  }
+  return (
+    <button className="share" onClick={share} disabled={busy} aria-label="Share or save this clip" data-testid="share">
+      <svg viewBox="0 0 16 18" aria-hidden><path d="M8 11V1.5M4.5 5L8 1.5 11.5 5M3 8H2v8.5h12V8h-1" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    </button>
   );
 }
 
