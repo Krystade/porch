@@ -119,6 +119,10 @@ export class Store {
   }
   /** Adds labels without overwriting ones another step added meanwhile. */
   addTags(id: string, tags: string[], extra: Record<string, unknown> = {}) {
+    // Nothing heard (no labels, no words): Firestore refuses an empty update, and that must not fail the visit.
+    const fields = Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== undefined));
+    if (!tags.length && !Object.keys(fields).length) return Promise.resolve();
+    extra = fields;
     return this.db.doc(`events/${id}`).update({ ...(tags.length ? { tags: FieldValue.arrayUnion(...tags) } : {}), ...extra });
   }
   async lastHeartbeat(): Promise<number | null> { return ((await this.db.doc('status/recorder').get()).data()?.at as number) ?? null; }

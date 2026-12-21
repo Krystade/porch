@@ -399,4 +399,10 @@ describe('hearing clips', () => {
     expect(es[2]).toMatchObject({ status: 'ready' });
     expect(got).toEqual(['Someone rang', 'Someone knocked']);
   });
+  it('nothing notable heard is a no-op, not a failed Firestore update', async () => {
+    await store.db.doc('events/quiet').set({ kind: 'motion', at: 1, status: 'ready', tags: ['person'] });
+    await expect(store.addTags('quiet', [], {})).resolves.toBeUndefined();
+    await expect(store.addTags('quiet', [], { transcript: undefined })).resolves.toBeUndefined();
+    expect((await store.db.doc('events/quiet').get()).data()).toMatchObject({ status: 'ready', tags: ['person'] });
+  });
 });
