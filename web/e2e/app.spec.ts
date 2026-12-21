@@ -105,6 +105,9 @@ test('settings shows the recorder and the account; sign out', async ({ page }) =
   await expect(page.getByRole('switch', { name: /Rings/ })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('button', { name: 'Open Porch' })).toBeVisible();
+  // Nothing of the household stays on the phone: Firestore's saved copy and the saved clip links are gone.
+  await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('firestore')))).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem('porch.urls'))).toBeNull();
 });
 
 test('a recorder that stopped checking in shows the offline banner', async ({ page, request }) => {
@@ -284,6 +287,17 @@ test('in a Safari tab, a one-time sheet explains Add to Home Screen', async ({ p
   await page.reload();
   await expect(page.getByTestId('event-row').first()).toBeVisible();
   await expect(page.getByTestId('install-sheet')).toHaveCount(0);
+  // With the sheet gone, Activity still says why there are no alerts, and can be put away.
+  const card = page.getByTestId('alerts-card');
+  await expect(card).toContainText('Alerts are off in Safari');
+  await card.getByRole('button', { name: 'Show me how' }).click();
+  await expect(page.getByTestId('install-sheet')).toBeVisible();
+  await page.getByTestId('install-sheet').getByRole('button', { name: 'Got it' }).click();
+  await card.getByRole('button', { name: 'Not now' }).click();
+  await expect(card).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId('event-row').first()).toBeVisible();
+  await expect(page.getByTestId('alerts-card')).toHaveCount(0);
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Show me how' }).click();
   await expect(page.getByTestId('install-sheet')).toBeVisible();
@@ -300,8 +314,8 @@ test('left open past midnight, the day view moves on to the new today', async ({
   await expect(page.getByText('Nobody has come by today.')).toBeVisible({ timeout: 15_000 });
 });
 
-test('home-screen app: one tap turns on ring alerts, Settings counts the phone and sends a test alert', async ({ page, request }) => {
-  test.setTimeout(60_000);
+test('home-screen app: one tap turns on ring alerts and sends a first test alert; Settings counts the phone and shows what the PC said', async ({ page, request, context }) => {
+  test.setTimeout(90_000);
   // Stand-ins for what headless WebKit lacks: Home Screen mode, notification permission, a push subscription.
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
@@ -321,23 +335,43 @@ test('home-screen app: one tap turns on ring alerts, Settings counts the phone a
   await expect(card).toContainText('Get ring alerts on this phone');
   await card.getByRole('button', { name: 'Turn on ring alerts' }).click();
   await expect(card).toHaveCount(0);
+  // The recorder isn't running here: the test does what the PC does. It waits for a new request (no answer on it yet),
+  // checks it, and writes the answer back on it.
+  let name = '', by = '';
+  const nextRequest = async () => {
+    await expect.poll(async () => {
+      const docs = (await (await request.get(`${FS}/pushtest`, { headers: OWNER })).json()).documents ?? [];
+      const d = docs.find((x: any) => !x.fields.reason);
+      name = d?.name ?? ''; by = d?.fields.by.stringValue ?? '';
+      return d ? Object.keys(d.fields).sort() : null;
+    }, { timeout: 15_000 }).toEqual(['at', 'by']);
+  };
+  const answer = (reason: string, status: number) => request.patch(
+    `http://127.0.0.1:8180/v1/${name}?updateMask.fieldPaths=reason&updateMask.fieldPaths=sent&updateMask.fieldPaths=status&updateMask.fieldPaths=mine`,
+    { headers: OWNER, data: { fields: { reason: { stringValue: reason }, sent: { integerValue: reason === 'sent' ? '1' : '0' }, status: { integerValue: String(status) }, mine: { booleanValue: true } } } });
+  await nextRequest();   // turning alerts on sent a first test alert by itself
+  await answer('sent', 201);
   await page.getByRole('button', { name: 'Settings' }).click();
   await expect(page.getByRole('switch', { name: /Rings/ })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('phones')).toHaveText('1 phone gets alerts.');
   await page.getByTestId('test-alert').click();
-  // The recorder isn't running here: find the request, check it, and take it the way the PC does (delete).
-  let name = '';
-  await expect.poll(async () => {
-    const r = await request.get(`${FS}/pushtest`, { headers: OWNER });
-    const docs = (await r.json()).documents ?? [];
-    name = docs[0]?.name ?? '';
-    return docs.length;
-  }).toBe(1);
-  const got = await (await request.get(`http://127.0.0.1:8180/v1/${name}`, { headers: OWNER })).json();
-  expect(Object.keys(got.fields).sort()).toEqual(['at', 'by']);
-  await request.delete(`http://127.0.0.1:8180/v1/${name}`, { headers: OWNER });
+  await nextRequest();
+  await answer('sent', 201);
   await expect(page.getByTestId('test-result')).toHaveText(/^Sent to this phone/);
-  // Clean up the device so later runs start with no phones.
-  const devs = await (await request.get(`${FS}/members/${got.fields.by.stringValue}/devices`, { headers: OWNER })).json();
+  // A push Apple refused says so, with the code, though the PC then deletes the request.
+  await page.getByTestId('test-alert').click();
+  await nextRequest();
+  await answer('gone', 410);
+  await expect(page.getByTestId('test-result')).toHaveText(/expired \(410\)/);
+  await request.delete(`http://127.0.0.1:8180/v1/${name}`, { headers: OWNER });
+  await expect(page.getByTestId('test-result')).toHaveText(/expired \(410\)/);
+  // No signal: it says so instead of spinning on "Sending test alert…".
+  await context.setOffline(true);
+  await page.getByTestId('test-alert').click();
+  await expect(page.getByTestId('test-result')).toHaveText(/^No connection/, { timeout: 25_000 });
+  await context.setOffline(false);
+  // Clean up the request and the device so later runs start with no phones.
+  await request.delete(`http://127.0.0.1:8180/v1/${name}`, { headers: OWNER });
+  const devs = await (await request.get(`${FS}/members/${by}/devices`, { headers: OWNER })).json();
   for (const d of devs.documents ?? []) await request.delete(`http://127.0.0.1:8180/v1/${d.name}`, { headers: OWNER });
 });
