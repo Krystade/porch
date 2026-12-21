@@ -123,6 +123,7 @@ export async function ringDoorbells(tokenFile: string, log: (m: string) => void 
     const cams = (await api.getCameras()).filter((c) => c.isDoorbot).map((c) => new RingCameraSource(c));
     cams.forEach((c) => { c.rest = api.restClient as unknown as Rest; });
     await Promise.all(cams.map((c) => c.refreshPlan()));
+    cams.forEach((c) => log(`${c.name}: Ring plan ${c.plan ? "on — using Ring's own recordings" : "off — recording through Porch"}`));
     return { api, cams };
   } catch (e) {
     if (!/does not have any associated locations/.test((e as Error).message)) throw e;
@@ -144,6 +145,7 @@ export async function ringDoorbells(tokenFile: string, log: (m: string) => void 
     raw.push(cam); cams.push(src);
   }
   await Promise.all(cams.map((c) => c.refreshPlan()));
+    cams.forEach((c) => log(`${c.name}: Ring plan ${c.plan ? "on — using Ring's own recordings" : "off — recording through Porch"}`));
   await (api as any).registerPushReceiver(raw, []).catch(() => {});
   pollHistory(rest, cams);
   pollActive(rest, cams);
