@@ -32,11 +32,9 @@ jobs:
         with:
           path: ~/.cache/firebase/emulators
           key: firebase-emulators-${{ hashFiles('package-lock.json') }}
-      - run: npx playwright install --with-deps webkit
+      - name: Browsers (WebKit for the app e2e, Chromium for the recorder's real-WebRTC Live test)
+        run: npx playwright install --with-deps webkit chromium
         working-directory: web
-      - name: Chromium for the recorder's real-WebRTC Live test
-        run: npx playwright install --with-deps chromium
-        working-directory: recorder
       - name: Type-check web, service worker and recorder
         run: npx tsc -p web --noEmit && npx tsc -p web/tsconfig.sw.json && npx tsc -p recorder --noEmit
       - run: npm -w web test
