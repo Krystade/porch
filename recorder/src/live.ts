@@ -5,6 +5,8 @@ import { MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters, type RtpPac
 import type { Firestore } from 'firebase-admin/firestore';
 
 export interface LiveSession {
+  activateCameraSpeaker(): void;
+  sendAudioPacket(p: RtpPacket): void;
   onVideoRtp: { subscribe(cb: (p: RtpPacket) => void): { unsubscribe(): void } };
   onAudioRtp: { subscribe(cb: (p: RtpPacket) => void): { unsubscribe(): void } };
   onCallEnded: { subscribe(cb: () => void): unknown };
@@ -102,11 +104,22 @@ async function answer(id: string, ref: FirebaseFirestore.DocumentReference, offe
   });
   const video = new MediaStreamTrack({ kind: 'video' });
   const audio = new MediaStreamTrack({ kind: 'audio' });
+  let talked = false;
+  // Subscribe before setRemoteDescription: werift raises onTrack while applying the offer.
+  pc.onTrack.subscribe((remote) => {
+    if (remote.kind !== 'audio') return;
+    remote.onReceiveRtp.subscribe((rtp) => {
+      if (!talked) { talked = true; session.activateCameraSpeaker(); log(`live ${id}: talking at the door`); }
+      session.sendAudioPacket(rtp);
+    });
+  });
   await pc.setRemoteDescription({ type: 'offer', sdp: offer });
   for (const t of pc.getTransceivers()) {
     const track = t.kind === 'video' ? video : t.kind === 'audio' ? audio : null;
     if (!track) continue;
-    t.setDirection('sendonly');
+    // Talk: the phone offers its audio as sendrecv; its mic packets (Opus) go straight to the doorbell's speaker.
+    const talk = t.kind === 'audio' && /a=sendrecv/.test(audioSection(offer));
+    t.setDirection(talk ? 'sendrecv' : 'sendonly');
     await t.sender.replaceTrack(track);
   }
   await pc.setLocalDescription(await pc.createAnswer());
@@ -141,4 +154,9 @@ async function answer(id: string, ref: FirebaseFirestore.DocumentReference, offe
   });
   hub.add(viewer);
   await ref.update({ state: 'answer', answer: pc.localDescription!.sdp });
+}
+
+function audioSection(sdp: string) {
+  const parts = sdp.split(/\r?\nm=/);
+  return parts.find((p) => p.startsWith('audio')) ?? '';
 }

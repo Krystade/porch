@@ -10,6 +10,10 @@ const STUN = [{ urls: 'stun:stun.l.google.com:19302' }];
 export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?: string }) {
   const [phase, setPhase] = useState<Phase>({ s: 'idle' });
   const [muted, setMuted] = useState(true);
+  const [talking, setTalking] = useState(false);
+  const [talkErr, setTalkErr] = useState<string | null>(null);
+  const audioTx = useRef<RTCRtpTransceiver | null>(null);
+  const mic = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const stopRef = useRef<() => void>(() => {});
 
@@ -20,7 +24,8 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
     setPhase({ s: 'connecting' });
     const pc = new RTCPeerConnection({ iceServers: STUN });
     pc.addTransceiver('video', { direction: 'recvonly' });
-    pc.addTransceiver('audio', { direction: 'recvonly' });
+    // sendrecv with no track yet: Talk swaps the mic in later without renegotiating.
+    audioTx.current = pc.addTransceiver('audio', { direction: 'sendrecv' });
     const stream = new MediaStream();
     pc.ontrack = (e) => {
       stream.addTrack(e.track);
@@ -32,6 +37,7 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
       if (done) return;
       done = true;
       unsub(); pc.close();
+      mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; audioTx.current = null; setTalking(false);
       if (tellPc && docId) updateDoc(doc(db, 'live', docId), { state: 'end' }).catch(() => {});
       if (videoRef.current) videoRef.current.srcObject = null;
       setPhase(p);
@@ -68,6 +74,26 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
     }
   }
 
+  async function toggleTalk() {
+    setTalkErr(null);
+    const tx = audioTx.current;
+    if (!tx) return;
+    if (talking) {
+      await tx.sender.replaceTrack(null);
+      mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null;
+      setTalking(false);
+      return;
+    }
+    try {
+      mic.current = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      await tx.sender.replaceTrack(mic.current.getAudioTracks()[0]);
+      setMuted(false);   // you'll want to hear the reply
+      setTalking(true);
+    } catch {
+      setTalkErr('Porch needs the microphone to talk. Allow it in Settings › Safari › Microphone.');
+    }
+  }
+
   const on = phase.s === 'connecting' || phase.s === 'live';
   return (
     <div className="page live-page">
@@ -89,8 +115,14 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
           </div>
         )}
       </div>
+      {phase.s === 'live' && (
+        <button className={`btn talk ${talking ? 'on' : ''}`} onClick={toggleTalk} data-testid="live-talk" aria-pressed={talking}>
+          {talking ? 'Talking — tap to stop' : 'Talk'}
+        </button>
+      )}
+      {talkErr && <p className="note err" role="status">{talkErr}</p>}
       {on && <button className="btn" onClick={() => stopRef.current()} data-testid="live-stop">Stop</button>}
-      <p className="note">Live view runs through the home PC, so it only works while the recorder is on. Talking at the door: use the Ring app for now.</p>
+      <p className="note">Live view runs through the home PC, so it only works while the recorder is on.</p>
     </div>
   );
 }

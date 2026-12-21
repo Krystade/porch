@@ -121,3 +121,6 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .live-badge { position:absolute; left:10px; top:10px; display:flex; gap:6px; align-items:center; font-size:12px; font-weight:700; letter-spacing:.04em; background:rgba(0,0,0,.55); padding:4px 9px; border-radius:12px; }
 .live-badge i { width:7px; height:7px; border-radius:50%; background:var(--live); }
 .live-sound { position:absolute; right:10px; bottom:10px; font-size:13px; font-weight:600; background:rgba(0,0,0,.55); padding:6px 12px; border-radius:14px; }
+.btn.talk { background:var(--tint); color:#fff; }
+.btn.talk.on { background:var(--live); }
+.note.err { color:var(--live); }
