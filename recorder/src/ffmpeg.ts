@@ -29,5 +29,6 @@ export function runFfmpeg(args: string[]): Promise<void> {
 
 /** Moves the mp4 index to the front so phones start playing before the whole clip downloads. */
 export async function faststart(src: string, dst: string): Promise<void> {
-  await runFfmpeg(['-i', src, '-c', 'copy', '-movflags', '+faststart', dst]);
+  // Ring sends 1920x1920 at ~4 Mbps (~16 MB per 30 s). 960 px at CRF 27 is plenty on a phone and ~1/8 the size.
+  await runFfmpeg(['-i', src, '-vf', 'scale=960:-2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', dst]);
 }

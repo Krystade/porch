@@ -1,23 +1,35 @@
 // Real Ring doorbells through ring-client-api (unofficial; talks to Ring's own servers like the Ring app does).
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { RingApi, PushNotificationAction, type RingCamera } from 'ring-client-api';
+import { RingApi, RingCamera, PushNotificationAction } from 'ring-client-api';
 import type { CameraEvent, CameraSource } from './camera.ts';
 import { ffmpegPath } from './ffmpeg.ts';
 
+type Rest = { request<T = any>(o: { url: string; method?: string; json?: unknown }): Promise<T> };
+
 export class RingCameraSource implements CameraSource {
+  private lastPush: Record<string, number> = {};
+  private listeners: ((e: CameraEvent) => void)[] = [];
   constructor(private cam: RingCamera) {}
   get id() { return String(this.cam.id); }
   get name() { return this.cam.name; }
   onEvent(cb: (e: CameraEvent) => void) {
+    this.listeners.push(cb);
     this.cam.onNewNotification.subscribe((n) => {
       const cat = n.android_config?.category;
       const kind = cat === PushNotificationAction.Ding ? 'ring' : cat === PushNotificationAction.Motion ? 'motion' : null;
       if (!kind) return;
       const ding = n.data?.event?.ding;
+      this.lastPush[kind] = Date.now();
       cb({ kind, at: Date.now(), ringId: ding?.id, snapshotUuid: n.img?.snapshot_uuid,
         person: ding?.detection_type === 'human' || ding?.subtype === 'human' });
     });
+  }
+  /** History poll fallback: fires only if no push of the same kind arrived in the last 60 s (push wins when it works). */
+  fromHistory(kind: 'ring' | 'motion', at: number) {
+    if (Date.now() - (this.lastPush[kind] ?? 0) < 60_000) return false;
+    for (const cb of this.listeners) cb({ kind, at, person: false });
+    return true;
   }
   async snapshot(e?: CameraEvent) {
     try { return await this.cam.getSnapshot(e?.snapshotUuid ? { uuid: e.snapshotUuid } : undefined); }
@@ -41,6 +53,49 @@ export async function ringDoorbells(tokenFile: string): Promise<{ api: RingApi; 
     mkdirSync(dirname(tokenFile), { recursive: true });
     writeFileSync(tokenFile, newRefreshToken);
   });
-  const cams = (await api.getCameras()).filter((c) => c.isDoorbot).map((c) => new RingCameraSource(c));
+  try {
+    const cams = (await api.getCameras()).filter((c) => c.isDoorbot).map((c) => new RingCameraSource(c));
+    return { api, cams };
+  } catch (e) {
+    if (!/does not have any associated locations/.test((e as Error).message)) throw e;
+  }
+  // Users invited under Ring's 2026 "User Permissions" model get no locations from the endpoints ring-client-api
+  // uses (dgreif/ring#1808). Ring's own website lists them via device_info/v3, and snapshots, live video and
+  // event history all work by device id, so build the cameras from that.
+  const rest = api.restClient as unknown as Rest;
+  const { devices } = await rest.request<{ devices: any[] }>({ url: 'https://api.ring.com/device_info/v3/devices' });
+  const doorbells = devices.filter((d) => /^(doorbell|lpd|jbox|cocoa_doorbell)/.test(String(d.kind)) && !d.deactivated_at);
+  if (!doorbells.length) throw new Error('this Ring account can see no doorbells (shared or owned)');
+  const raw: RingCamera[] = [];
+  const cams: RingCameraSource[] = [];
+  for (const d of doorbells) {
+    const settings = await rest.request({ url: `https://api.ring.com/devices/v1/devices/${d.id}/settings` }).catch(() => ({}));
+    const cam = new RingCamera({ ...d, settings } as any, true, api.restClient, true);
+    raw.push(cam); cams.push(new RingCameraSource(cam));
+  }
+  await (api as any).registerPushReceiver(raw, []).catch(() => {});
+  pollHistory(rest, cams);
   return { api, cams };
+}
+
+/** Every 15 s, reads Ring's event list for each doorbell and reports new rings/motion that push didn't. */
+export function pollHistory(rest: Rest, cams: RingCameraSource[], everyMs = 15_000) {
+  const seen = new Set<string>();
+  let first = true;
+  const tick = async () => {
+    for (const c of cams) {
+      const h = await rest.request<{ items?: { event_id: string; event_type: string; start_time: string }[] }>(
+        { url: `https://api.ring.com/evm/v2/history/devices/${c.id}?limit=10` }).catch(() => null);
+      for (const e of [...(h?.items ?? [])].reverse()) {
+        if (seen.has(e.event_id)) continue;
+        seen.add(e.event_id);
+        const kind = e.event_type === 'ding' ? 'ring' : e.event_type === 'motion' ? 'motion' : null;
+        const at = Date.parse(e.start_time);
+        if (!first && kind && Date.now() - at < 120_000) c.fromHistory(kind, at);
+      }
+    }
+    first = false;
+  };
+  tick();
+  return setInterval(tick, everyMs);
 }
