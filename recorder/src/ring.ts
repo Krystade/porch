@@ -38,10 +38,11 @@ export class RingCameraSource implements CameraSource {
         person: ding?.detection_type === 'human' || ding?.subtype === 'human' });
     });
   }
-  /** History poll fallback: fires only if no push of the same kind arrived in the last 60 s (push wins when it works). */
-  fromHistory(kind: 'ring' | 'motion', at: number) {
+  /** Poll fallbacks: fire only if nothing of the same kind was heard in the last 60 s (the fastest route wins). */
+  fromPoll(kind: 'ring' | 'motion', at: number, via: 'active' | 'history', extra: Partial<CameraEvent> = {}) {
     if (Date.now() - (this.lastPush[kind] ?? 0) < 60_000) return false;
-    for (const cb of this.listeners) cb({ kind, at, person: false, via: "history" });
+    this.lastPush[kind] = Date.now();
+    for (const cb of this.listeners) cb({ kind, at, person: false, via, ...extra });
     return true;
   }
   async snapshot(e?: CameraEvent) {
@@ -90,6 +91,7 @@ export async function ringDoorbells(tokenFile: string, log: (m: string) => void 
   }
   await (api as any).registerPushReceiver(raw, []).catch(() => {});
   pollHistory(rest, cams);
+  pollActive(rest, cams);
   return { api, cams };
 }
 
@@ -106,11 +108,31 @@ export function pollHistory(rest: Rest, cams: RingCameraSource[], everyMs = 15_0
         seen.add(e.event_id);
         const kind = e.event_type === 'ding' ? 'ring' : e.event_type === 'motion' ? 'motion' : null;
         const at = Date.parse(e.start_time);
-        if (!first && kind && Date.now() - at < 120_000) c.fromHistory(kind, at);
+        if (!first && kind && Date.now() - at < 120_000) c.fromPoll(kind, at, 'history');
       }
     }
     first = false;
   };
   tick();
   return setInterval(tick, everyMs);
+}
+
+/** Every 3 s, asks Ring for visits still in progress (the event list only shows them once they end, ~1 min late). */
+export function pollActive(rest: Rest, cams: RingCameraSource[], everyMs = 3_000) {
+  const seen = new Set<string>();
+  const byId = new Map(cams.map((c) => [c.id, c]));
+  const tick = async () => {
+    const active = await rest.request<{ id: number | string; id_str?: string; doorbot_id: number; kind: string; created_at?: string; detection_type?: string }[]>(
+      { url: 'https://api.ring.com/clients_api/dings/active' }).catch(() => null);
+    for (const d of active ?? []) {
+      const key = String(d.id_str ?? d.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cam = byId.get(String(d.doorbot_id));
+      const kind = d.kind === 'ding' ? 'ring' : d.kind === 'motion' ? 'motion' : null;
+      if (cam && kind) cam.fromPoll(kind, d.created_at ? Date.parse(d.created_at) : Date.now(), 'active', { ringId: key, person: d.detection_type === 'human' });
+    }
+    if (seen.size > 500) seen.clear();
+  };
+  return setInterval(() => { tick().catch(() => {}); }, everyMs);
 }
