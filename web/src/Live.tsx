@@ -66,8 +66,8 @@ function useLiveReady() {
 }
 
 /** Live view through the home PC: we send a WebRTC offer via Firestore, the PC answers and forwards Ring's stream. */
-export function Live({ ctl, status, eventId, autoStart, onSeeRing }: {
-  ctl: LiveController; status: RecorderStatus | null; eventId?: string | null; autoStart?: boolean; onSeeRing?: (id: string) => void;
+export function Live({ ctl, status, loaded = true, eventId, autoStart, onSeeRing }: {
+  ctl: LiveController; status: RecorderStatus | null; loaded?: boolean; eventId?: string | null; autoStart?: boolean; onSeeRing?: (id: string) => void;
 }) {
   useLive(ctl);
   const phase = ctl.phase;
@@ -90,7 +90,7 @@ export function Live({ ctl, status, eventId, autoStart, onSeeRing }: {
   const press = useRef<{ at: number; was: boolean } | null>(null);
   const want = useRef(false);   // a release can land while the mic is still opening
   const on = ctl.active;
-  const canWatch = rec.online && ready;
+  const canWatch = loaded && rec.online && ready;
 
   // Live ending closes the mic and clears its error.
   useEffect(() => {
@@ -142,7 +142,7 @@ export function Live({ ctl, status, eventId, autoStart, onSeeRing }: {
   }
 
   const camName = cam?.name ?? 'Front Door';
-  const line = !rec.online
+  const line = !loaded ? 'Checking the home PC…' : !rec.online
     ? (rec.since ? `Recorder offline since ${clock(rec.since)}${now - rec.since > 86_400_000 ? ` ${weekday(rec.since)}` : ''}` : "The recorder hasn't checked in yet")
     : !ready ? 'Live view is restarting on the home PC'
     : pic ? `${camName} · picture from ${clock(pic.at)}` : camName;
@@ -170,7 +170,7 @@ export function Live({ ctl, status, eventId, autoStart, onSeeRing }: {
               aria-label={phase.s === 'error' ? 'Try again' : phase.s === 'idle' ? 'Watch live' : 'Watch again'}>
               <svg viewBox="0 0 24 24" aria-hidden><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
             </button>
-            <span className="playlabel">{!canWatch ? 'Live unavailable' : phase.s === 'error' ? 'Try again' : phase.s === 'idle' ? 'Watch live' : 'Watch again'}</span>
+            <span className="playlabel">{!loaded ? 'Checking…' : !canWatch ? 'Live unavailable' : phase.s === 'error' ? 'Try again' : phase.s === 'idle' ? 'Watch live' : 'Watch again'}</span>
           </div>
         )}
         {phase.s === 'live' && (
@@ -185,7 +185,7 @@ export function Live({ ctl, status, eventId, autoStart, onSeeRing }: {
             <button className="primary" onClick={() => ctl.keep()} data-testid="live-keep">Keep watching</button>
           </div>
         )}
-        <div className={`live-status ${rec.online && ready ? '' : 'bad'}`} data-testid="live-status">
+        <div className={`live-status ${!loaded || (rec.online && ready) ? '' : 'bad'}`} data-testid="live-status">
           {showRing && ringAt ? <b>Rang {ringAgo(ringAt, now)} ago · </b> : null}{line}
         </div>
       </div>

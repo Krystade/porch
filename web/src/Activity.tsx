@@ -71,8 +71,8 @@ export function Activity({ status: st, onLive, uid, alerts, push, onHowToInstall
           <div>
             <h1>{cam?.name ?? 'Front Door'}</h1>
             <div className="st" data-testid="recorder-state">
-              <span className={`dot ${offline ? 'idle' : rec.online ? 'ok' : 'bad'}`} />
-              {offline ? 'No connection' : rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
+              <span className={`dot ${offline || !st.loaded ? 'idle' : rec.online ? 'ok' : 'bad'}`} />
+              {offline ? 'No connection' : !st.loaded ? 'Checking…' : rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
               {mode === 'home' && <span className="modechip">Home</span>}
               {mode === 'disarmed' && <span className="modechip">Motion off</span>}
             </div>
@@ -94,7 +94,7 @@ export function Activity({ status: st, onLive, uid, alerts, push, onHowToInstall
         </div>
       )}
       {/* This phone's own outage isn't the PC's: no red banner while offline, on a load error, or before anything loaded. */}
-      {!offline && !st.error && !rec.online && (status || (events !== null && !ev.fromCache)) && (
+      {!offline && !st.error && !rec.online && st.loaded && (status || !st.fromCache) && (
         <div className="banner" role="alert">
           <b>{rec.since ? `PC recorder offline since ${clock(rec.since)}${now - rec.since > 86_400_000 ? ` ${weekday(rec.since)}` : ''}.` : 'The PC recorder has never checked in.'}</b>{' '}
           Ring still alerts, but new visits won't be saved until it's back.

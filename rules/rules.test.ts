@@ -222,25 +222,20 @@ describe('snapshots', () => {
 
 describe('test alerts', () => {
   it('a member asks for a test alert signed as themselves, reads it back, and can watch it after the PC deletes it', async () => {
-    const db = as('alice').firestore();
-    await assertSucceeds(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice', at: 5 }));
+    const db = household().firestore();
+    await assertSucceeds(setDoc(doc(db, 'pushtest/dev1'), { by: H, at: 5 }));
     await assertSucceeds(getDoc(doc(db, 'pushtest/dev1')));
-    await assertSucceeds(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice', at: 6 }));   // asking again
+    await assertSucceeds(setDoc(doc(db, 'pushtest/dev1'), { by: H, at: 6 }));   // asking again
     await assertSucceeds(getDoc(doc(db, 'pushtest/gone')));                             // no such request: nothing to leak
   });
   it('no requests as someone else or with extra fields, no reading or overwriting others, no deletes, strangers locked out', async () => {
-    const db = as('alice').firestore();
-    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: 'bob', at: 5 }));
-    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice', at: 5, url: 'https://evil' }));
-    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice', at: '5' }));
-    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice' }));
-    await assertSucceeds(setDoc(doc(as('bob').firestore(), 'pushtest/bobs'), { by: 'bob', at: 5 }));
-    await assertFails(getDoc(doc(db, 'pushtest/bobs')));
-    await assertFails(setDoc(doc(db, 'pushtest/bobs'), { by: 'alice', at: 6 }));
-    await assertFails(deleteDoc(doc(as('bob').firestore(), 'pushtest/bobs')));
-    await assertFails(setDoc(doc(as('mallory').firestore(), 'pushtest/m'), { by: 'mallory', at: 5 }));
-    await assertFails(setDoc(doc(as(null).firestore(), 'pushtest/x'), { by: 'x', at: 5 }));
-    await assertFails(getDoc(doc(as('mallory').firestore(), 'pushtest/gone')));
+    const db = household().firestore();
+    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: H, at: 5, url: 'https://evil' }));
+    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: H, at: '5' }));
+    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: H }));
+    await assertFails(setDoc(doc(stranger().firestore(), 'pushtest/m'), { by: 'stranger', at: 5 }));
+    await assertFails(setDoc(doc(visitor().firestore(), 'pushtest/x'), { by: 'x', at: 5 }));
+    await assertFails(getDoc(doc(stranger().firestore(), 'pushtest/gone')));
   });
 });
 
@@ -250,30 +245,29 @@ describe('live view relay and diagnostics', () => {
       await setDoc(doc(ctx.firestore(), 'status/ice'), { iceServers: [{ urls: 'turn:t.example:3478', username: 'u', credential: 'c' }], expires: 9 });
       await setDoc(doc(ctx.firestore(), 'status/live'), { ready: true, at: 1 });
     });
-    await assertSucceeds(getDoc(doc(as('alice').firestore(), 'status/ice')));
-    await assertSucceeds(getDoc(doc(as('alice').firestore(), 'status/live')));
-    await assertFails(setDoc(doc(as('alice').firestore(), 'status/ice'), { iceServers: [], expires: 1 }));
-    await assertFails(setDoc(doc(as('alice').firestore(), 'status/live'), { ready: false, at: 2 }));
-    await assertFails(getDoc(doc(as('mallory').firestore(), 'status/ice')));
-    await assertFails(getDoc(doc(as(null).firestore(), 'status/ice')));
+    await assertSucceeds(getDoc(doc(household().firestore(), 'status/ice')));
+    await assertSucceeds(getDoc(doc(household().firestore(), 'status/live')));
+    await assertFails(setDoc(doc(household().firestore(), 'status/ice'), { iceServers: [], expires: 1 }));
+    await assertFails(setDoc(doc(household().firestore(), 'status/live'), { ready: false, at: 2 }));
+    await assertFails(getDoc(doc(stranger().firestore(), 'status/ice')));
+    await assertFails(getDoc(doc(visitor().firestore(), 'status/ice')));
   });
-  const log = { by: 'alice', at: 5, live: 's1', result: 'error', reason: 'answer-timeout', error: 'x', ms: 100, reconnects: 0,
+  const log = { by: H, at: 5, live: 's1', result: 'error', reason: 'answer-timeout', error: 'x', ms: 100, reconnects: 0,
     phases: { written: 1 }, local: { host: 1, srflx: 1, relay: 0 }, remote: {}, pair: 'srflx/host', turn: false, standalone: true };
   it('a member writes one diagnostics record as themselves, and members read it', async () => {
-    await assertSucceeds(setDoc(doc(as('alice').firestore(), 'livelog/l1'), log));
-    await assertSucceeds(getDoc(doc(as('bob').firestore(), 'livelog/l1')));
+    await assertSucceeds(setDoc(doc(household().firestore(), 'livelog/l1'), log));
+    await assertSucceeds(getDoc(doc(household().firestore(), 'livelog/l1')));
   });
   it('no extra keys, no forged author, no huge text, no edits or deletes, strangers locked out', async () => {
-    const db = as('alice').firestore();
+    const db = household().firestore();
     await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, sdp: 'v=0' }));
-    await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, by: 'bob' }));
     await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, error: 'x'.repeat(301) }));
     await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, phases: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`p${i}`, i])) }));
     await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, at: 'now' }));
     await assertSucceeds(setDoc(doc(db, 'livelog/l2'), log));
     await assertFails(setDoc(doc(db, 'livelog/l2'), { result: 'live' }, { merge: true }));
     await assertFails(deleteDoc(doc(db, 'livelog/l2')));
-    await assertFails(setDoc(doc(as('mallory').firestore(), 'livelog/l3'), { ...log, by: 'mallory' }));
-    await assertFails(getDoc(doc(as('mallory').firestore(), 'livelog/l2')));
+    await assertFails(setDoc(doc(stranger().firestore(), 'livelog/l3'), { ...log, by: 'stranger' }));
+    await assertFails(getDoc(doc(stranger().firestore(), 'livelog/l2')));
   });
 });

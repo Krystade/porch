@@ -125,7 +125,8 @@ test('a recorder that stopped checking in shows the offline banner', async ({ pa
     { headers: { Authorization: 'Bearer owner' }, data: { fields: { at: { integerValue: String(at) } } } });
   expect(r.ok()).toBe(true);
   await login(page);
-  await expect(page.getByRole('alert')).toContainText('PC recorder offline since');
+  // The banner waits for the PC's status to load (no 'never checked in' flash); emulator long polling in WebKit takes ~4-5 s.
+  await expect(page.getByRole('alert')).toContainText('PC recorder offline since', { timeout: 15_000 });
   await expect(page.getByTestId('recorder-state')).toHaveText('Recorder offline');
   await page.getByRole('button', { name: 'Live' }).last().click();
   await expect(page.getByTestId('live-status')).toContainText('Recorder offline since');

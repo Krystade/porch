@@ -7,7 +7,7 @@ import type { PorchEvent, RecorderStatus, StorageStatus } from './types';
 
 /** A live query: data stays null while loading, an error is kept apart from an empty answer, and fromCache says the
  * answer came from this phone's saved copy (no connection). retry() forces a reconnect and listens again. */
-export interface Live<T> { data: T | null; error: string | null; fromCache: boolean; retry: () => void }
+export interface Live<T> { data: T | null; error: string | null; fromCache: boolean; retry: () => void; /** a first snapshot (cache or server) has arrived */ loaded?: boolean }
 type LiveState<T> = Omit<Live<T>, 'retry'>;
 
 /** Drops and reopens Firestore's connection (skips its backoff), for Retry buttons. */
@@ -33,10 +33,10 @@ export function useDayEvents(start: number, end: number): Live<PorchEvent[]> {
 }
 
 export function useRecorderStatus(): Live<RecorderStatus> {
-  const [st, setSt] = useState<LiveState<RecorderStatus>>({ data: null, error: null, fromCache: false });
+  const [st, setSt] = useState<LiveState<RecorderStatus>>({ data: null, error: null, fromCache: false, loaded: false });
   const [n, retry] = useRetry();
   useEffect(() => onSnapshot(doc(db, 'status', 'recorder'), { includeMetadataChanges: true },
-    (d) => setSt({ data: d.exists() ? (d.data() as RecorderStatus) : null, error: null, fromCache: d.metadata.fromCache }),
+    (d) => setSt({ data: d.exists() ? (d.data() as RecorderStatus) : null, error: null, fromCache: d.metadata.fromCache, loaded: true }),
     (e) => setSt((o) => ({ ...o, error: code(e) }))), [n]);
   return { ...st, retry };
 }

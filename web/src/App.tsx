@@ -99,7 +99,7 @@ function Shell({ uid, member, tab, setTab, autoLive, liveEvent, onHowToInstall }
   return (
     <>
       {tab === 'activity' && <Activity status={status} onLive={() => setTab('live')} uid={uid} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
-      {tab === 'live' && <Live ctl={live} status={status.data} eventId={liveEvent} autoStart={dial} onSeeRing={seeRing} />}
+      {tab === 'live' && <Live ctl={live} status={status.data} loaded={!!status.loaded} eventId={liveEvent} autoStart={dial} onSeeRing={seeRing} />}
       {tab === 'settings' && <Settings uid={uid} member={member} status={status} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
       <Tabbar tab={tab} setTab={setTab} />
     </>
