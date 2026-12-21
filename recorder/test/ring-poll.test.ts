@@ -146,9 +146,109 @@ describe('pollHistory', () => {
     stop();
     expect(c.got.map((e) => `${e.kind}/${e.ringId}`)).toEqual(['ring/b']);
   });
+  it('after an outage at a busy door, pages back to the last good read: 250 visits, none dropped, oldest first', async () => {
+    vi.useFakeTimers();
+    const c = cam();
+    let down = false, all: any[] = [];
+    const urls: string[] = [];
+    // Ring's list: newest first, `limit` per page, pagination_key = where the next page starts.
+    const rest: any = { request: async (o: any) => {
+      urls.push(o.url);
+      if (down) throw new Error('fetch failed');
+      const u = new URL(o.url), limit = Number(u.searchParams.get('limit')), from = Number(u.searchParams.get('pagination_key') ?? 0);
+      const items = all.slice(from, from + limit);
+      return { items, ...(from + limit < all.length ? { pagination_key: String(from + limit) } : {}) };
+    } };
+    const old = Array.from({ length: 300 }, (_, i) => ({ event_id: `old${i}`, event_type: 'motion', start_time: iso(Date.now() - 3600_000 - i * 60_000) }));
+    all = old;
+    const stop = pollHistory(rest, [c.src], { everyMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    const t0 = Date.now();
+    down = true;
+    await vi.advanceTimersByTimeAsync(90 * 60_000);
+    down = false;
+    const outage = Array.from({ length: 250 }, (_, i) => ({ event_id: `v${i}`, event_type: i % 10 ? 'motion' : 'ding', start_time: iso(t0 + 1000 + i * 20_000) }));   // 20 s apart: separate visits
+    all = [...outage].reverse().concat(old);
+    urls.length = 0;
+    await vi.advanceTimersByTimeAsync(5000);
+    stop();
+    expect(c.got.map((e) => e.ringId)).toEqual(outage.map((e) => e.event_id));
+    expect(urls.filter((u) => /pagination_key=/.test(u)).length).toBeGreaterThanOrEqual(2);
+    expect(urls.some((u) => /pagination_key=300/.test(u))).toBe(false);   // stops once it reaches the last good read
+  });
+  it('a normal 5 s read that finds a full page of new visits reads the next page too', async () => {
+    vi.useFakeTimers();
+    const c = cam();
+    let all: any[] = [];
+    const rest: any = { request: async (o: any) => {
+      const u = new URL(o.url), limit = Number(u.searchParams.get('limit')), from = Number(u.searchParams.get('pagination_key') ?? 0);
+      return { items: all.slice(from, from + limit), ...(from + limit < all.length ? { pagination_key: String(from + limit) } : {}) };
+    } };
+    const stop = pollHistory(rest, [c.src], { everyMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    const t = Date.now();
+    all = Array.from({ length: 14 }, (_, i) => ({ event_id: `m${i}`, event_type: 'motion', start_time: iso(t - i * 20_000) }));
+    await vi.advanceTimersByTimeAsync(5000);
+    stop();
+    expect(c.got).toHaveLength(14);
+  });
+  it('one doorbell that keeps failing holds back neither the other one nor its own catch-up', async () => {
+    vi.useFakeTimers();
+    const a = cam(), b = cam();
+    (b.src as any).cam = { id: 8, name: 'Back Door' };
+    let bDown = true, itemsA: any[] = [], itemsB: any[] = [];
+    const urls: string[] = [];
+    const link = new RingLink(() => {});
+    const rest: any = { request: async (o: any) => {
+      urls.push(o.url);
+      if (/\/8\?/.test(o.url)) { if (bDown) throw new Error('fetch failed'); return { items: itemsB }; }
+      return { items: itemsA };
+    } };
+    const stop = pollHistory(rest, [a.src, b.src], { everyMs: 5000, link, since: Date.now() });
+    await vi.advanceTimersByTimeAsync(0);
+    const t0 = Date.now();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    urls.length = 0;
+    itemsA = [{ event_id: 'a1', event_type: 'ding', start_time: iso(Date.now()) }];
+    itemsB = [{ event_id: 'b1', event_type: 'ding', start_time: iso(t0 + 60_000) }];
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(seq(a.got)).toEqual(['ring/history']);
+    expect(urls.filter((u) => /\/7\?/.test(u))).toEqual([expect.stringMatching(/limit=10$/)]);   // A is current: a short read, not 100 every 5 s
+    expect(link.lastPollAt).toBeNull();                                                         // ... but not every doorbell is being read
+    expect(link.check()).toBe(false);
+    bDown = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    stop();
+    expect(seq(b.got)).toEqual(['ring/history']);   // B's own catch-up still covers its outage
+    expect(link.check()).toBe(true);
+  });
 });
 
 describe('Ring reachability', () => {
+  it('is about the event list: history failing for 3 min is "Can\'t reach Ring" even while dings/active and device health answer', async () => {
+    vi.useFakeTimers();
+    const c = cam();
+    const link = new RingLink(() => {});
+    c.src.link = link;
+    const rest: any = { request: async (o: any) => {
+      if (/history/.test(o.url)) throw Object.assign(new Error('Request failed with status code 403'), { response: { status: 403 } });
+      if (/dings\/active/.test(o.url)) return [];
+      if (/device_info/.test(o.url)) return { devices: [{ id: 7, health: { battery_present: false, rssi: -50 } }] };
+      throw new Error(`unexpected ${o.url}`);
+    } };
+    c.src.rest = rest;
+    const stops = [pollHistory(rest, [c.src], { everyMs: 5000, link }), pollActive(rest, [c.src], { everyMs: 3000, link })];
+    for (let i = 0; i < 3; i++) { await vi.advanceTimersByTimeAsync(60_000); await c.src.health(); }
+    stops.forEach((s) => s());
+    expect(link.status({ ok: true, failedAt: null })).toMatchObject({ ringOk: false, lastRingPollAt: null, lastError: 'Ring answered 403' });
+  });
+  it('right after connecting it counts as reachable until the first read is due; if no read ever works, not after 2 min', () => {
+    let t = 5_000_000;
+    const link = new RingLink(() => {}, () => t);
+    expect(link.status({ ok: true, failedAt: null }).ringOk).toBe(true);
+    t += 2 * 60_000;
+    expect(link.status({ ok: true, failedAt: null })).toMatchObject({ ringOk: false, lastError: "Can't reach Ring" });
+  });
   it('a revoked token reads as "Ring sign-in needed"; a failing poll logs once, not every few seconds', async () => {
     vi.useFakeTimers();
     const c = cam();
@@ -161,12 +261,12 @@ describe('Ring reachability', () => {
     expect(link.lastError).toBe('Ring sign-in needed');
     expect(link.check()).toBe(false);
     expect(logs.filter((l) => /active visits failed/.test(l))).toEqual(['Ring active visits failed: Ring sign-in needed']);
-    expect(logs).toContain("Ring hasn't answered for 2+ min: Ring sign-in needed");
+    expect(logs).toContain('Ring event list not read for 2+ min: Ring sign-in needed');
   });
   it('the heartbeat says whether Ring answers and Live works, and why not', () => {
     let t = 1_000_000;
     const link = new RingLink(() => {}, () => t);
-    link.ok(); link.polled(t);
+    link.polled(t);
     expect(link.status({ ok: true, failedAt: null })).toEqual({ ringOk: true, lastRingPollAt: 1_000_000, liveOk: true, lastError: null, lastErrorAt: null });
     expect(link.status({ ok: false, failedAt: 5 })).toEqual({ ringOk: true, lastRingPollAt: 1_000_000, liveOk: false, lastError: 'Live view is unavailable', lastErrorAt: 5 });
     t += 30_000;

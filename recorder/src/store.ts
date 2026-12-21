@@ -25,7 +25,8 @@ export interface RecorderStatus {
   pid: number;
   startedAt: number;
   cameras: ({ id: string; name: string } & CameraHealth)[];
-  /** Ring answered in the last 2 min. False while the recorder runs: it can't hear the doorbell ("Can't reach Ring"). */
+  /** Ring's event list (the route that finds visits) was read for every doorbell in the last 2 min. Other Ring calls
+   * answering doesn't count. False while the recorder runs: it can't hear the doorbell ("Can't reach Ring"). */
   ringOk: boolean;
   /** When Ring's event list was last read for every doorbell (ms), null before the first read. Visits are found from it. */
   lastRingPollAt: number | null;

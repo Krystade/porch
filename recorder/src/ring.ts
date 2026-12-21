@@ -47,34 +47,39 @@ export function friendlyRingError(e: unknown): string {
   return m.slice(0, 200);
 }
 
-/** Whether Ring is answering. Every Ring request reports here; the heartbeat publishes it (status/recorder.ringOk) so the
- * app can say "Can't reach Ring" instead of a green dot over a recorder that hears nothing. */
+/** Whether Porch can still find visits. That is the event-history poll, the only route proven to report them for a shared
+ * user, so only a history read that worked for every doorbell counts: other Ring calls (device health every minute,
+ * dings/active every 3 s, which answers an empty list either way) can all succeed while history fails. The heartbeat
+ * publishes it (status/recorder.ringOk) so the app can say "Can't reach Ring" instead of a green dot over a recorder that
+ * hears nothing. */
 export class RingLink {
-  lastOkAt = 0;
   /** When the event-history poll last worked for every doorbell. */
   lastPollAt: number | null = null;
   lastError: string | null = null;
   lastErrorAt: number | null = null;
   private down = false;
+  private since: number;
   private limited: ReturnType<typeof rateLimited>;
   constructor(private log: Log = () => {}, private now: () => number = Date.now, private staleMs = 2 * 60_000) {
     this.limited = rateLimited(log, 10 * 60_000, now);
+    this.since = now();
   }
-  ok() {
-    this.lastOkAt = this.now();
-    if (this.down) { this.down = false; this.log('Ring is answering again'); }
+  polled(at: number) {
+    this.lastPollAt = at;
+    if (this.down && this.healthy) { this.down = false; this.log('Ring event list is being read again'); }
   }
-  polled(at: number) { this.lastPollAt = at; }
   fail(e: unknown, what: string) {
     const why = friendlyRingError(e);
     this.lastError = why; this.lastErrorAt = this.now();
     this.limited(`${what}:${why}`, `Ring ${what} failed: ${why}`);
   }
-  /** Something from Ring worked in the last 2 min. ("Nothing failed" isn't enough: a dead network can just hang.) */
-  get healthy() { return this.now() - this.lastOkAt < this.staleMs; }
-  /** Logs the moment Ring has been silent too long (called every heartbeat). */
+  /** Ring's event list was read for every doorbell in the last 2 min (or Ring connected under 2 min ago and the first
+   * read is still due). "Nothing failed" isn't enough: a dead network can just hang, and a poll that never started fails
+   * nothing. */
+  get healthy() { return this.now() - (this.lastPollAt ?? this.since) < this.staleMs; }
+  /** Logs the moment the event list has gone unread too long (called every heartbeat). */
   check() {
-    if (!this.healthy && !this.down) { this.down = true; this.log(`Ring hasn't answered for 2+ min: ${this.lastError ?? 'no reply'}`); }
+    if (!this.healthy && !this.down) { this.down = true; this.log(`Ring event list not read for 2+ min: ${this.lastError ?? 'no reply'}`); }
     return this.healthy;
   }
   /** The health fields of status/recorder (see RecorderStatus in store.ts), with the live listener's state. */
@@ -124,7 +129,7 @@ export class RingCameraSource implements CameraSource {
   }
   private async get<T>(url: string, what: string): Promise<T> {
     if (!this.rest) throw new Error('no Ring connection');
-    try { const r = await this.rest.request<T>({ url, ...FAIL_FAST }); this.link?.ok(); return r; }
+    try { return await this.rest.request<T>({ url, ...FAIL_FAST }); }
     catch (e) { this.link?.fail(e, what); throw e; }
   }
   /** Ring's event list, newest first; deeper for visits older than a few minutes. */
@@ -336,34 +341,64 @@ function every(tick: () => Promise<void>, everyMs: number, firstMs: number, log?
  * still be new. */
 const LISTING_LAG_MS = 10 * 60_000;
 
+/** Pages one catch-up reads per doorbell at most (2,000 events). */
+const MAX_PAGES = 20;
+
 /** Every 5 s, reads Ring's event list for each doorbell and reports the rings/motion no faster route did: everything that
- * appeared since the last poll that worked, so an outage of any length loses nothing. With no `since`, the first poll
- * only learns what's already listed. After a gap it reads 100 events instead of 10. */
+ * appeared since that doorbell's last read that worked, paging back as far as that, so an outage of any length loses
+ * nothing (up to MAX_PAGES pages; past that it logs what may be missing). Each doorbell keeps its own place, so one that
+ * keeps failing doesn't hold the others back. With no `since`, the first read only learns what's already listed. After a
+ * gap pages are 100 events instead of 10. */
 export function pollHistory(rest: Rest, cams: RingCameraSource[], o: { everyMs?: number; since?: number; link?: RingLink; log?: Log } = {}) {
   const seen = new Map<string, number>();
-  let lastOk: number | null = o.since ?? null;
+  /** Per doorbell: visits after `from` (less the listing lag) are reported; `readAt` is the last read that worked. */
+  const place = new Map(cams.map((c) => [c.id, { from: o.since ?? null as number | null, readAt: null as number | null }]));
+  const limited = o.log ? rateLimited(o.log) : null;
+  /** Reads back to `from` and returns the new events, oldest first. Throws if any page fails, so nothing is half-read. */
+  const read = async (c: RingCameraSource, from: number | null, deep: boolean) => {
+    const cutoff = from == null ? null : from - LISTING_LAG_MS;
+    const found = new Map<string, HistoryItem>();
+    let key: string | undefined;
+    for (let page = 0; ; page++) {
+      const h = await rest.request<{ items?: HistoryItem[]; pagination_key?: string }>(
+        { url: `${HIST}/${c.id}?limit=${deep ? 100 : 10}${key ? `&pagination_key=${encodeURIComponent(key)}` : ''}`, ...FAIL_FAST });
+      const items = h?.items ?? [];
+      if (page === 0) {
+        const lastReal = items.find((e) => e.event_type !== 'on_demand');
+        if (lastReal && 'had_subscription' in lastReal) c.plan = !!lastReal.had_subscription;
+      }
+      let fresh = 0, oldest = Infinity;
+      for (const e of items) {
+        oldest = Math.min(oldest, Date.parse(e.start_time));
+        if (seen.has(e.event_id) || found.has(e.event_id)) continue;
+        found.set(e.event_id, e); fresh++;
+      }
+      if (cutoff == null || !h?.pagination_key || !fresh || oldest <= cutoff) break;
+      if (page + 1 >= MAX_PAGES) {
+        limited?.(`pages:${c.id}`, `Ring event list: stopped after ${MAX_PAGES} pages on ${c.name}; visits before ${new Date(oldest).toISOString()} may be missing`);
+        break;
+      }
+      key = h.pagination_key;
+    }
+    return [...found.values()].sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time));
+  };
   const tick = async () => {
     const started = Date.now();
-    const catchUp = lastOk == null || started - lastOk > 60_000;
-    let allOk = true;
     for (const c of cams) {
-      let h: { items?: HistoryItem[] };
-      try {
-        h = await rest.request<{ items?: HistoryItem[] }>({ url: `${HIST}/${c.id}?limit=${catchUp ? 100 : 10}`, ...FAIL_FAST });
-        o.link?.ok();
-      } catch (e) { allOk = false; o.link?.fail(e, 'event history'); continue; }
-      const items = h?.items ?? [];
-      const lastReal = items.find((e) => e.event_type !== 'on_demand');
-      if (lastReal && 'had_subscription' in lastReal) c.plan = !!lastReal.had_subscription;
-      for (const e of [...items].reverse()) {
-        if (seen.has(e.event_id)) continue;
+      const p = place.get(c.id)!;
+      let items: HistoryItem[];
+      try { items = await read(c, p.from, p.readAt == null || started - p.readAt > 60_000); }
+      catch (e) { o.link?.fail(e, 'event history'); continue; }
+      for (const e of items) {
         const at = Date.parse(e.start_time);
         seen.set(e.event_id, at);
         const kind = e.event_type === 'ding' ? 'ring' : e.event_type === 'motion' ? 'motion' : null;
-        if (kind && lastOk != null && at > lastOk - LISTING_LAG_MS) c.fromPoll(kind, at, 'history', { ringId: String(e.event_id) });
+        if (kind && p.from != null && at > p.from - LISTING_LAG_MS) c.fromPoll(kind, at, 'history', { ringId: String(e.event_id) });
       }
+      p.from = p.readAt = started;
     }
-    if (allOk) { lastOk = started; o.link?.polled(started); }
+    const reads = [...place.values()].map((p) => p.readAt);
+    if (reads.every((t) => t != null)) o.link?.polled(Math.min(...(reads as number[])));
     for (const [id, at] of seen) if (at < started - 2 * 86_400_000) seen.delete(id);
   };
   return every(tick, o.everyMs ?? 5_000, 0, o.log);
@@ -381,7 +416,6 @@ export function pollActive(rest: Rest, cams: RingCameraSource[], o: { everyMs?: 
     try {
       const r = await rest.request<typeof active>({ url: 'https://api.ring.com/clients_api/dings/active', ...FAIL_FAST });
       active = Array.isArray(r) ? r : [];
-      o.link?.ok();
     } catch (e) { o.link?.fail(e, 'active visits'); return; }
     if (!answered) { answered = true; o.log?.(`Ring active visits: answering (${active.length} now)`); }
     const others = active.filter((d) => !byId.has(String(d.doorbot_id)));
