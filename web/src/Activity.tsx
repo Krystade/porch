@@ -204,11 +204,11 @@ function Row({ e, sel, onClick }: { e: PorchEvent; sel: boolean; onClick: () => 
     <button className={`row ${sel ? 'sel' : ''}`} onClick={onClick} data-testid="event-row">
       <span className="th"><Snap path={e.snapshot} /></span>
       <span className="tx">
-        <span className="t"><span className={`dot ${e.kind}`} />{kindName(e.kind)}{e.kept && <svg className="kept-mark" viewBox="0 0 14 16" aria-label="kept"><path d="M2 1.5h10v13l-5-3.6-5 3.6z" fill="currentColor" /></svg>}<span className="time">{clock(e.at)}</span></span>
+        <span className="t"><span className={`dot ${e.kind}`} />{kindName(e.kind)}{e.unusual && <span className="unusual">Unusual</span>}{e.kept && <svg className="kept-mark" viewBox="0 0 14 16" aria-label="kept"><path d="M2 1.5h10v13l-5-3.6-5 3.6z" fill="currentColor" /></svg>}<span className="time">{clock(e.at)}</span></span>
         <span className="s">{sub}</span>
       </span>
     </button>
   );
 }
 
-const fmtDur = (s?: number) => (s ? `0:${String(s).padStart(2, '0')}` : '');
+export const fmtDur = (s?: number) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '');

@@ -314,3 +314,23 @@ describe('snapshot capture', () => {
     expect(logs.join('\n')).toMatch(/Back: none/);
   });
 });
+
+describe('unusual activity alert', () => {
+  it('a 3 AM motion at a daytime door alerts everyone with rings or motion on, even in Home mode and people-only', async () => {
+    const dev = (id: string, extra: object) => store.db.doc(`members/u1/devices/${id}`).set({ subscription: { endpoint: `https://push/${id}`, keys: { p256dh: 'x', auth: 'y' } }, ...extra });
+    await dev('ppl', { rings: false, motion: true, peopleOnly: true }); await dev('rings', { rings: true, motion: false }); await dev('none', { rings: false, motion: false });
+    const night = new Date(); night.setHours(3, 0, 0, 0);
+    for (let d = 1; d <= 20; d++) for (const h of [9, 13, 17]) {
+      const t = new Date(night.getTime() - d * 86_400_000); t.setHours(h);
+      await store.db.doc(`events/old-${d}-${h}`).set({ kind: 'motion', at: t.getTime(), camera: 'Front Door', cameraId: 'c7', status: 'ready' });
+    }
+    const got: string[] = [];
+    const cam: any = { id: 'c7', name: 'Front Door', onEvent: () => {}, snapshot: async () => null, health: async () => ({}), record: async () => {} };
+    const rec = new Recorder(store, new Pusher(store, async (sub, body) => { if (sub.endpoint.startsWith('https://push/')) got.push(`${sub.endpoint.slice(13)}:${JSON.parse(body).title}`); return { statusCode: 201 }; }, () => {}),
+      { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, describeAt: [1e9], clipSeconds: 0, mode: () => 'home', now: () => night.getTime() + 60_000 } as any);
+    await (rec as any).handle(cam, { kind: 'motion', at: night.getTime() });
+    await rec.idle();
+    expect(got.sort()).toEqual(['ppl:Unusual activity at the door', 'rings:Unusual activity at the door']);
+    expect((await store.db.collection('events').where('unusual', '==', true).get()).size).toBe(1);
+  });
+});

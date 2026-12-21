@@ -37,14 +37,14 @@ const evs = [
   { kind: 'motion', at: sofar(0.7), status: 'ready', tags: ['person', 'package'], names: ['Sam'], description: 'Sam leaves a box by the door.' },
   { kind: 'motion', at: now - 20_000, status: 'recording', tags: [] },
   { kind: 'ring', at: yday(18, 15), status: 'ready', tags: ['person'] },
-  { kind: 'motion', at: yday(20, 52), status: 'failed', tags: [], error: 'stream did not start' },
+  { kind: 'motion', at: yday(20, 52), status: 'failed', tags: [], error: 'stream did not start', unusual: true },
 ] as const;
 for (const e of evs) {
   const id = eventId(e.at, 'fake-1');
   const snapshot = await store.upload(`events/${id}/snapshot.jpg`, snap, 'image/jpeg');
   const clip = e.status === 'ready' ? await store.upload(`events/${id}/clip.mp4`, clipFile, 'video/mp4') : null;
   await store.createEvent(id, { kind: e.kind, at: e.at, camera: 'Front Door', cameraId: 'fake-1', status: e.status, tags: [...e.tags], snapshot, clip,
-    ...(e.status === 'ready' ? { durationS: 30, bytes: 6_200_000 } : {}), ...('error' in e ? { error: e.error } : {}),
+    ...(e.status === 'ready' ? { durationS: 30, bytes: 6_200_000 } : {}), ...('error' in e ? { error: e.error } : {}), ...('unusual' in e ? { unusual: true } : {}),
     ...('names' in e ? { names: [...e.names], description: e.description } : {}) });
 }
 // Hourly snapshots: yesterday 8 AM to 8 PM (13), so the e2e count is fixed.

@@ -166,3 +166,10 @@ test('snapshots: hourly stills under the day lane; tapping one shows it, tapping
   await expect(page.getByTestId('still')).toHaveCount(0);
   await expect(page.getByTestId('player')).toBeVisible();
 });
+
+test('an unusual visit is labelled in the list', async ({ page }) => {
+  await login(page);
+  await page.locator('.daynav button').first().click();
+  await expect(page.getByTestId('event-row').first()).toContainText('Unusual');
+  await expect(page.getByTestId('event-row').nth(1)).not.toContainText('Unusual');
+});

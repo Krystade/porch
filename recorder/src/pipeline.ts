@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { CameraEvent, CameraSource } from './camera.ts';
 import type { Store, EventDoc } from './store.ts';
 import type { Pusher } from './push.ts';
+import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 
 export type Mode = 'home' | 'away' | 'disarmed';
@@ -134,10 +135,26 @@ export class Recorder {
   }
 
   private lastPush = new Map<string, number>();
+  /** Visit start times for the last 28 days: loaded once, then appended (one query, not one per visit). */
+  private history: Promise<number[]> | null = null;
+  private seen(at: number) {
+    this.history ??= this.store.eventsBetween(this.now() - LEARN_DAYS * DAY, this.now()).then((es) => es.map((e) => e.at), () => []);
+    return this.history.then((h) => { const u = unusualness(at, h, this.now()); h.push(at); return u; });
+  }
   private personPushed = new Set<string>();
   /** Single-event alerts: a motion within 2 min of the last alert from this door is the same visit, so it stays quiet.
    * "People only" phones get motion only once a person is seen (now, or later from the camera service's labels). */
   private async push(kind: 'ring' | 'motion', id: string, camera: string, at: number, person = false) {
+    const u = await this.seen(at);
+    if (u.unusual) {
+      // Rare for this time of day: everyone with rings or motion on hears it, whatever the mode or "only people".
+      this.lastPush.set(camera, this.now());
+      const n = await this.pusher.notify({ kind: 'unusual', title: kind === 'ring' ? 'Someone rang — unusual for this time' : 'Unusual activity at the door',
+        body: `${camera} · ${timeLabel(at)} · rare at this hour`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` }).catch(() => 0);
+      await this.store.updateEvent(id, { unusual: true }).catch(() => {});
+      this.log(`push unusual ${kind} ${id}: ${n} device(s) (${(u.rate * 14).toFixed(2)} visits per 2 weeks at this hour)`);
+      return;
+    }
     if (kind === 'motion' && (this.o.mode?.() ?? 'away') === 'home') { this.log(`push motion ${id}: quiet (mode: home)`); return; }
     const last = this.lastPush.get(camera) ?? 0;
     this.lastPush.set(camera, this.now());
