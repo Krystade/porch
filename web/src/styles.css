@@ -148,8 +148,6 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .chips button { padding:6px 13px; border-radius:16px; background:var(--card2); font-size:14px; font-weight:600; white-space:nowrap; }
 .chips button.on { background:var(--tint); color:#fff; }
 .clamp { display:-webkit-box !important; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-.live-over.still { background:rgba(0,0,0,.6); color:#fff; }
-.live-over.still p { font-size:17px; font-weight:600; margin:0; }
 .modes { display:flex; background:var(--card2); border-radius:9px; padding:2px; margin:0 16px; }
 .modes button { flex:1; text-align:center; justify-content:center; padding:7px 0; border-radius:7px; font-size:14px; font-weight:600; color:var(--label); }
 .modes button.on { background:var(--tint); color:#fff; }
@@ -218,3 +216,21 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .steps .n { flex:none; width:24px; height:24px; border-radius:50%; background:var(--card2); color:var(--label); font-size:13px; font-weight:700; display:grid; place-items:center; margin-top:-1px; }
 .sicon { width:17px; height:17px; vertical-align:-3px; color:var(--tint); margin:0 1px; }
 .sheet .link { padding:6px; }
+
+/* live: poster, status line, play button, still-watching pill */
+.live-poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transition:opacity .2s; }
+.live-poster.dim { opacity:.45; }
+.live-frame.live .live-poster { opacity:0; }
+.live-over.busy { flex-direction:row; gap:8px; color:#fff; font-weight:600; text-shadow:0 1px 3px rgba(0,0,0,.6); }
+.playbtn { width:72px; height:72px; border-radius:50%; background:rgba(28,155,230,.92); color:#fff; display:grid; place-items:center; box-shadow:0 4px 18px rgba(0,0,0,.45); }
+.playbtn svg { width:30px; height:30px; margin-left:4px; }
+.playbtn:disabled { background:rgba(60,60,67,.85); color:var(--ter); box-shadow:none; }
+.playlabel { color:#fff; font-size:15px; font-weight:600; text-shadow:0 1px 3px rgba(0,0,0,.6); margin-top:-4px; }
+.live-over p { margin:0; text-shadow:0 1px 3px rgba(0,0,0,.6); }
+.live-status { position:absolute; left:0; right:0; bottom:0; padding:22px 12px 10px; font-size:13px; color:#fff; background:linear-gradient(transparent, rgba(0,0,0,.65)); pointer-events:none; }
+.live-status.bad { color:#FF6961; }
+.live-frame.live .live-status { display:none; }
+.still-pill { position:absolute; left:10px; right:10px; bottom:10px; display:flex; gap:8px; align-items:center; background:rgba(28,28,30,.92); -webkit-backdrop-filter:blur(12px); backdrop-filter:blur(12px); border-radius:14px; padding:8px 8px 8px 12px; font-size:13px; font-weight:600; z-index:2; }
+.still-pill span { flex:1; font-variant-numeric:tabular-nums; }
+.still-pill button { padding:7px 11px; border-radius:10px; background:var(--card2); font-weight:600; font-size:13px; }
+.still-pill button.primary { background:var(--tint); color:#fff; }

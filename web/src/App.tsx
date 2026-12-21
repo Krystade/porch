@@ -4,7 +4,8 @@ import { doc, onSnapshot, type FirestoreError } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { Login, Logo } from './Login';
 import { Activity } from './Activity';
-import { Live } from './Live';
+import { Live, useLiveController } from './Live';
+import { alertDials } from './talk';
 import { Settings } from './Settings';
 import { reconnect, signOutHere, useRecorderStatus } from './data';
 import { Tabbar, type Tab } from './Tabbar';
@@ -22,6 +23,8 @@ export function App() {
   const [tries, setTries] = useState(0);
   // A ring alert opens ?live=1: go straight to Live and start watching (then drop the flag so a reload doesn't redial).
   const [autoLive] = useState(() => new URLSearchParams(location.search).has('live'));
+  // ?event=<id> (or the older ?e=<id>) names the ring that sent the alert: Live shows its picture and how long ago it rang.
+  const [liveEvent] = useState(() => { const q = new URLSearchParams(location.search); return q.has('live') ? q.get('event') ?? q.get('e') : null; });
   const [tab, setTab] = useState<Tab>(autoLive ? 'live' : 'activity');
   const [sheet, setSheet] = useState(() => pushSupport() === 'home-screen' && !installSheetSeen());
   const closeSheet = () => { markInstallSheetSeen(); setSheet(false); };
@@ -60,7 +63,7 @@ export function App() {
       <button className="btn" onClick={() => { void signOutHere(); }}>Sign out</button>
     </div>
   );
-  return <><Shell uid={user.uid} member={gate.member} tab={tab} setTab={setTab} autoLive={autoLive} onHowToInstall={() => setSheet(true)} />{install}</>;
+  return <><Shell uid={user.uid} member={gate.member} tab={tab} setTab={setTab} autoLive={autoLive} liveEvent={liveEvent} onHowToInstall={() => setSheet(true)} />{install}</>;
 }
 
 /** Starting up. Firestore answering only from the phone (no signal) is "can't reach", never "not in the household". */
@@ -83,9 +86,11 @@ function Splash({ slow, onRetry }: { slow?: boolean; onRetry?: () => void }) {
   );
 }
 
-function Shell({ uid, member, tab, setTab, autoLive, onHowToInstall }: { uid: string; member: Member; tab: Tab; setTab: (t: Tab) => void; autoLive: boolean; onHowToInstall: () => void }) {
+function Shell({ uid, member, tab, setTab, autoLive, liveEvent, onHowToInstall }: { uid: string; member: Member; tab: Tab; setTab: (t: Tab) => void; autoLive: boolean; liveEvent: string | null; onHowToInstall: () => void }) {
   const status = useRecorderStatus();
-  const s = status.data;
+  const live = useLiveController();   // one session for the app: switching tabs doesn't hang up
+  const [dial] = useState(() => autoLive && alertDials(liveEvent, Date.now()));
+  const seeRing = (id: string) => { const u = new URL(location.href); u.searchParams.delete('event'); u.searchParams.set('e', id); history.replaceState(null, '', u); setTab('activity'); };
   // Re-sync this phone's push subscription on every open (re-subscribe if dropped, store a rotated endpoint).
   // Taps (savePrefs) and re-syncs both set it; a re-sync that overlapped a tap is dropped, so a tap always wins.
   const [alerts, setAlerts] = useState<Synced | null>(null);
@@ -94,7 +99,7 @@ function Shell({ uid, member, tab, setTab, autoLive, onHowToInstall }: { uid: st
   return (
     <>
       {tab === 'activity' && <Activity status={status} onLive={() => setTab('live')} uid={uid} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
-      {tab === 'live' && <Live cameraId={s?.cameras?.[0]?.id} cameraName={s?.cameras?.[0]?.name} autoStart={autoLive} />}
+      {tab === 'live' && <Live ctl={live} status={status} eventId={liveEvent} autoStart={dial} onSeeRing={seeRing} />}
       {tab === 'settings' && <Settings uid={uid} member={member} status={status} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
       <Tabbar tab={tab} setTab={setTab} />
     </>
