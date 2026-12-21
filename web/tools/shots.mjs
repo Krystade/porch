@@ -12,6 +12,10 @@ const url = 'http://127.0.0.1:5291/porch/';
 for (let i = 0; i < 60; i++) { try { if ((await fetch(url)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 500)); }
 try {
   const { page, shot, close } = await openPhone(url, { out });
+  await page.getByLabel('Household code').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(600);
+  if (await page.getByTestId('install-sheet').count()) { await shot('install-sheet'); await page.getByTestId('install-sheet').getByRole('button', { name: 'Got it' }).click(); }
+  await page.waitForTimeout(400);
   await shot('login');
   await page.getByLabel('Household code').fill('porch-test-1');
   await page.getByRole('button', { name: 'Open Porch' }).click();
@@ -43,8 +47,11 @@ try {
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.waitForTimeout(800);
   await shot('settings');
-  await page.getByRole('button', { name: 'Live' }).click();
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await page.waitForTimeout(500);
+  await shot('settings-bottom');
+  await page.getByRole('button', { name: 'Live' }).click();
+  await page.waitForTimeout(2500);
   await shot('live');
   await close();
 } finally { vite.kill(); }
