@@ -19,8 +19,22 @@ household opens **https://krystade.github.io/porch/** as a home-screen app to wa
 5. `npm -w recorder start` (or the Scheduled Task) keeps it running.
 
 ## Tests
-`npm run test:rules` · `npm run test:recorder` · `npm -w web test` · `npm run e2e` · `npm run shots` (phone renders).
-All run on the Firebase emulators with synthetic data and a fake camera.
+`npm run test:rules` · `npm run test:recorder` · `npm -w web test` · `npm run e2e` · `npm run build && npm -w web run e2e:build`
+(the built app under its CSP, no network) · `npm run shots` (phone renders).
+All run on the Firebase emulators with synthetic data and a fake camera. CI (`.github/workflows/deploy.yml`) runs all of
+them plus `tsc` on web, the service worker and the recorder; GitHub Pages and the rules deploy only after they pass.
+
+## CI secret for rule deploys
+CI deploys `firestore.rules` and `storage.rules` from `main` when the repo secret `FIREBASE_SERVICE_ACCOUNT` holds a
+service-account JSON key for a deploy-only account (Firebase Rules Admin; add Firebase Viewer if the deploy reports a permission error). Without it the
+job warns and skips, and rules must be deployed by hand as in Setup step 1. (`FIREBASE_TOKEN` from
+`firebase login:ci` also works but is deprecated.)
+
+## Hardening (console, once)
+- Authentication → Settings: turn off **create (sign-up)**, so nobody but the PC can make an account.
+- Identity Platform → reCAPTCHA: turn on email/password protection (enforce). It is invisible and the web app's CSP
+  already allows it; it slows down anyone guessing the household code.
+- Use a household code of 12+ random characters (`npm -w recorder run code -- <code>`).
 
 ## Listening (optional, local)
 Sound labels (knock, dog, voices, shouting, glass breaking) and transcripts of rings run on the PC's CPU with

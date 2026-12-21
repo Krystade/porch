@@ -1,12 +1,15 @@
 // Firestore + Storage rules against the emulators (npm run test:rules). Synthetic data only.
+// Models production: every phone signs in to ONE shared household account (members/household), so there are no
+// per-person boundaries to test. The boundaries that matter are household vs a signed-up stranger vs a visitor.
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, deleteDoc, collection, getDocs } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import { ref, getBytes, uploadBytes } from 'firebase/storage';
 
 let env: RulesTestEnvironment;
-const sub = { endpoint: 'https://web.push.apple.com/abc', keys: { p256dh: 'x', auth: 'y' } };
+const sub = { endpoint: 'https://web.push.apple.com/QGx2b3dfX1', keys: { p256dh: 'BPa1b2c3-_', auth: 'a1b2c3d4' } };
+const H = 'household';   // the shared account every phone uses
 
 beforeAll(async () => {
   env = await initializeTestEnvironment({
@@ -20,147 +23,200 @@ beforeEach(async () => {
   await env.clearFirestore();
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    await setDoc(doc(db, 'members/alice'), { name: 'Alice', email: 'a@example.com' });
-    await setDoc(doc(db, 'members/bob'), { name: 'Bob', email: 'b@example.com' });
-    await setDoc(doc(db, 'members/bob/devices/d1'), { subscription: sub, rings: true, motion: false });
-    await setDoc(doc(db, 'events/e1'), { kind: 'ring', at: 1, status: 'ready' });
+    await setDoc(doc(db, `members/${H}`), { name: 'Household', email: 'household@example.com' });
+    await setDoc(doc(db, `members/${H}/devices/d1`), { subscription: sub, rings: true, motion: false });
+    await setDoc(doc(db, 'events/e1'), { kind: 'ring', at: 1, status: 'ready', bytes: 6_000_000 });
+    await setDoc(doc(db, 'events/big'), { kind: 'ring', at: 2, status: 'ready', bytes: 900_000_000 });
     await setDoc(doc(db, 'status/recorder'), { at: 1 });
+    await setDoc(doc(db, 'status/storage'), { at: 1, keptBytes: 200_000_000, keptLimitBytes: 1_000_000_000 });
     await uploadBytes(ref(ctx.storage(), 'events/e1/snapshot.jpg'), new Uint8Array([1, 2, 3]));
   });
 });
 
-const as = (uid: string | null) => (uid ? env.authenticatedContext(uid) : env.unauthenticatedContext());
+// Real-shaped tokens: the household and a stranger who managed to sign up with email/password.
+const household = () => env.authenticatedContext(H, { email: 'household@example.com', firebase: { sign_in_provider: 'password' } });
+const stranger = () => env.authenticatedContext('stranger', { email: 'stranger@example.com', firebase: { sign_in_provider: 'password' } });
+const visitor = () => env.unauthenticatedContext();
+const outsiders = () => [stranger(), visitor()];
 
 describe('firestore', () => {
-  it('members read events and status', async () => {
-    const db = as('alice').firestore();
+  it('the household reads events and status', async () => {
+    const db = household().firestore();
     await assertSucceeds(getDoc(doc(db, 'events/e1')));
     await assertSucceeds(getDocs(collection(db, 'events')));
     await assertSucceeds(getDoc(doc(db, 'status/recorder')));
   });
-  it('a signed-in stranger and a signed-out visitor read nothing', async () => {
-    for (const ctx of [as('mallory'), as(null)]) {
+  it('a signed-up stranger and a signed-out visitor read nothing', async () => {
+    for (const ctx of outsiders()) {
       const db = ctx.firestore();
       await assertFails(getDoc(doc(db, 'events/e1')));
+      await assertFails(getDocs(collection(db, 'events')));
       await assertFails(getDoc(doc(db, 'status/recorder')));
-      await assertFails(getDoc(doc(db, 'members/alice')));
+      await assertFails(getDoc(doc(db, `members/${H}`)));
+      await assertFails(getDocs(collection(db, `members/${H}/devices`)));
+      await assertFails(getDocs(collection(db, 'live')));
+      await assertFails(getDocs(collection(db, 'snaps')));
     }
   });
   it('nobody writes events, status or members from a client', async () => {
-    const db = as('alice').firestore();
+    const db = household().firestore();
     await assertFails(setDoc(doc(db, 'events/e2'), { kind: 'ring' }));
     await assertFails(setDoc(doc(db, 'events/e1'), { kind: 'motion' }, { merge: true }));
     await assertFails(deleteDoc(doc(db, 'events/e1')));
     await assertFails(setDoc(doc(db, 'status/recorder'), { at: 2 }));
-    await assertFails(setDoc(doc(db, 'members/alice'), { name: 'X' }));
-    await assertFails(setDoc(doc(as('mallory').firestore(), 'members/mallory'), { name: 'M' }));
+    await assertFails(setDoc(doc(db, 'status/storage'), { keptBytes: 0, keptLimitBytes: 1e12 }));
+    await assertFails(setDoc(doc(db, `members/${H}`), { name: 'X' }));
+    await assertFails(setDoc(doc(stranger().firestore(), 'members/stranger'), { name: 'M' }));
   });
-  it('a member writes, reads and deletes only their own devices', async () => {
-    const db = as('alice').firestore();
-    await assertSucceeds(setDoc(doc(db, 'members/alice/devices/p'), { subscription: sub, rings: true, motion: true, ua: 'iPhone', updatedAt: 1 }));
-    await assertSucceeds(getDoc(doc(db, 'members/alice/devices/p')));
-    await assertSucceeds(deleteDoc(doc(db, 'members/alice/devices/p')));
-    await assertFails(getDoc(doc(db, 'members/bob/devices/d1')));
-    await assertFails(setDoc(doc(db, 'members/bob/devices/d1'), { subscription: sub, rings: false, motion: false }));
-    await assertFails(deleteDoc(doc(db, 'members/bob/devices/d1')));
+  it('the household manages its devices; nobody plants one under another uid (the PC pushes to every devices doc)', async () => {
+    const db = household().firestore();
+    await assertSucceeds(setDoc(doc(db, `members/${H}/devices/p`), { subscription: sub, rings: true, motion: true, ua: 'iPhone', updatedAt: 1 }));
+    await assertSucceeds(getDoc(doc(db, `members/${H}/devices/p`)));
+    await assertSucceeds(deleteDoc(doc(db, `members/${H}/devices/p`)));
+    await assertFails(setDoc(doc(db, 'members/stranger/devices/p'), { subscription: sub, rings: true, motion: true }));
+    await assertFails(setDoc(doc(stranger().firestore(), 'members/stranger/devices/p'), { subscription: sub, rings: true, motion: true }));
+    await assertFails(setDoc(doc(stranger().firestore(), `members/${H}/devices/p`), { subscription: sub, rings: true, motion: true }));
+    await assertFails(deleteDoc(doc(stranger().firestore(), `members/${H}/devices/d1`)));
   });
   it('a device must look like a push subscription', async () => {
-    const db = as('alice').firestore();
-    await assertFails(setDoc(doc(db, 'members/alice/devices/p'), { subscription: sub, rings: 'yes', motion: true }));
-    await assertFails(setDoc(doc(db, 'members/alice/devices/p'), { subscription: sub, rings: true, motion: true, admin: true }));
-    await assertFails(setDoc(doc(db, 'members/alice/devices/p'), { subscription: { endpoint: 'http://evil' }, rings: true, motion: true }));
-    await assertFails(setDoc(doc(as('mallory').firestore(), 'members/mallory/devices/p'), { subscription: sub, rings: true, motion: true }));
+    const db = household().firestore();
+    const dev = (subscription: unknown, extra: object = {}) => setDoc(doc(db, `members/${H}/devices/p`), { subscription, rings: true, motion: true, ...extra });
+    await assertFails(setDoc(doc(db, `members/${H}/devices/p`), { subscription: sub, rings: 'yes', motion: true }));
+    await assertFails(dev(sub, { admin: true }));
+    await assertFails(dev({ endpoint: 'http://evil' }));
+    await assertFails(dev(sub, { ua: 'x'.repeat(201) }));
+    await assertFails(dev(sub, { updatedAt: 'now' }));
+    await assertFails(dev({ ...sub, extra: 'x' }));
+    await assertFails(dev({ ...sub, keys: { p256dh: 'x'.repeat(129), auth: 'y' } }));
+    await assertFails(dev({ ...sub, keys: { p256dh: 'not base64!', auth: 'y' } }));
+    await assertFails(dev({ ...sub, keys: { p256dh: 'x', auth: 'y', more: 'z' } }));
+    await assertFails(dev({ endpoint: 'https://web.push.apple.com/' + 'a'.repeat(1100), keys: sub.keys }));
+  });
+  it('the PC only ever POSTs to real push services, never an address a member picks', async () => {
+    const db = household().firestore();
+    const dev = (endpoint: string) => setDoc(doc(db, `members/${H}/devices/p`), { subscription: { endpoint, keys: sub.keys }, rings: true, motion: true });
+    for (const ok of ['https://web.push.apple.com/QGx2b3', 'https://api.push.apple.com/x', 'https://fcm.googleapis.com/fcm/send/abc:def',
+      'https://fcm.googleapis.com/wp/abc', 'https://updates.push.services.mozilla.com/wpush/v2/gAAA', 'https://wns2-par02p.notify.windows.com/w/?token=AAA'])
+      await assertSucceeds(dev(ok));
+    for (const bad of ['https://192.168.1.1/admin', 'https://router.local/', 'https://evil.example/web.push.apple.com/',
+      'https://push.apple.com.evil.example/x', 'https://web.push.apple.com@evil.example/x', 'https://evilpush.apple.com.example/x',
+      'https://web.push.apple.com:8443/x', 'http://web.push.apple.com/x', 'https://fcm.googleapis.com.evil.example/x', 'https://notify.windows.com/x'])
+      await assertFails(dev(bad));
   });
 });
 
 describe('alert switches', () => {
   it('packages/summary are optional booleans on a device, nothing else new', async () => {
-    const db = as('alice').firestore();
-    await assertSucceeds(setDoc(doc(db, 'members/alice/devices/d9'), { subscription: sub, rings: true, motion: false, packages: true, summary: false, peopleOnly: true }));
-    await assertSucceeds(setDoc(doc(db, 'members/alice/devices/d8'), { subscription: sub, rings: true, motion: false }));
-    await assertFails(setDoc(doc(db, 'members/alice/devices/d7'), { subscription: sub, rings: true, motion: false, packages: 'yes' }));
-    await assertFails(setDoc(doc(db, 'members/alice/devices/d6'), { subscription: sub, rings: true, motion: false, everything: true }));
+    const db = household().firestore();
+    await assertSucceeds(setDoc(doc(db, `members/${H}/devices/d9`), { subscription: sub, rings: true, motion: false, packages: true, summary: false, peopleOnly: true }));
+    await assertSucceeds(setDoc(doc(db, `members/${H}/devices/d8`), { subscription: sub, rings: true, motion: false }));
+    await assertFails(setDoc(doc(db, `members/${H}/devices/d7`), { subscription: sub, rings: true, motion: false, packages: 'yes' }));
+    await assertFails(setDoc(doc(db, `members/${H}/devices/d6`), { subscription: sub, rings: true, motion: false, everything: true }));
   });
 });
 
 describe('live view signalling', () => {
-  const offer = { by: 'alice', offer: 'v=0', at: 5, state: 'offer' };
-  it('a member posts an offer, reads it back and ends it', async () => {
-    const db = as('alice').firestore();
-    await assertSucceeds(setDoc(doc(db, 'live/s1'), offer));
+  const offer = () => ({ by: H, offer: 'v=0', at: Date.now(), state: 'offer', cameraId: 'cam-1' });
+  it('any household phone posts an offer, reads it back, lists its sessions and ends one (all share one account)', async () => {
+    const db = household().firestore();
+    await assertSucceeds(setDoc(doc(db, 'live/s1'), offer()));
     await assertSucceeds(getDoc(doc(db, 'live/s1')));
+    await assertSucceeds(getDocs(query(collection(db, 'live'), where('by', '==', H))));
     await assertSucceeds(setDoc(doc(db, 'live/s1'), { state: 'end' }, { merge: true }));
   });
-  it('no offers as someone else, no forged answers, no reading others, strangers locked out', async () => {
-    await assertFails(setDoc(doc(as('alice').firestore(), 'live/s1'), { ...offer, by: 'bob' }));
-    await assertFails(setDoc(doc(as('alice').firestore(), 'live/s1'), { ...offer, state: 'answer' }));
-    await assertFails(setDoc(doc(as('alice').firestore(), 'live/s1'), { ...offer, extra: 1 }));
-    await assertFails(setDoc(doc(as('mallory').firestore(), 'live/s1'), { ...offer, by: 'mallory' }));
-    await assertSucceeds(setDoc(doc(as('alice').firestore(), 'live/s1'), offer));
-    await assertFails(setDoc(doc(as('alice').firestore(), 'live/s1'), { state: 'answer', answer: 'x' }, { merge: true }));
-    await assertFails(getDoc(doc(as('bob').firestore(), 'live/s1')));
-    await assertFails(setDoc(doc(as('bob').firestore(), 'live/s1'), { state: 'end' }, { merge: true }));
-    await assertFails(deleteDoc(doc(as('alice').firestore(), 'live/s1')));
+  it('no unfiltered listing, no forged answers, no extra fields, no deleting, strangers locked out', async () => {
+    const db = household().firestore();
+    await assertFails(getDocs(collection(db, 'live')));
+    await assertFails(setDoc(doc(db, 'live/s1'), { ...offer(), by: 'someone-else' }));
+    await assertFails(setDoc(doc(db, 'live/s1'), { ...offer(), state: 'answer' }));
+    await assertFails(setDoc(doc(db, 'live/s1'), { ...offer(), extra: 1 }));
+    await assertFails(setDoc(doc(stranger().firestore(), 'live/s1'), { ...offer(), by: 'stranger' }));
+    await assertSucceeds(setDoc(doc(db, 'live/s1'), offer()));
+    await assertFails(setDoc(doc(db, 'live/s1'), { state: 'answer', answer: 'x' }, { merge: true }));
+    await assertFails(setDoc(doc(db, 'live/s1'), { state: 'end', at: 0 }, { merge: true }));
+    await assertFails(getDoc(doc(stranger().firestore(), 'live/s1')));
+    await assertFails(setDoc(doc(stranger().firestore(), 'live/s1'), { state: 'end' }, { merge: true }));
+    await assertFails(deleteDoc(doc(db, 'live/s1')));
+  });
+  it("the offer's time is the server's: no back-dated or future 'at' the PC would trust", async () => {
+    const db = household().firestore();
+    await assertFails(setDoc(doc(db, 'live/old'), { ...offer(), at: Date.now() - 10 * 60_000 }));
+    await assertFails(setDoc(doc(db, 'live/future'), { ...offer(), at: Date.now() + 365 * 86_400_000 }));
+    await assertFails(setDoc(doc(db, 'live/text'), { ...offer(), at: '5' }));
+    await assertFails(setDoc(doc(db, 'live/cam'), { ...offer(), cameraId: 'x'.repeat(200) }));
   });
 });
 
 describe('keeping clips', () => {
-  it('a member keeps and unkeeps a clip, signed with their own uid', async () => {
-    const db = as('alice').firestore();
-    await assertSucceeds(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: 'alice', keptAt: 5 }, { merge: true }));
+  it('the household keeps and unkeeps a clip, signed with its uid', async () => {
+    const db = household().firestore();
+    await assertSucceeds(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: H, keptAt: 5 }, { merge: true }));
     await assertSucceeds(setDoc(doc(db, 'events/e1'), { kept: false }, { merge: true }));
   });
-  it('nothing else about an event can change, nobody can keep as someone else, strangers cannot keep', async () => {
-    const db = as('alice').firestore();
-    await assertFails(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: 'bob', keptAt: 5 }, { merge: true }));
-    await assertFails(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: 'alice', keptAt: 5, status: 'failed' }, { merge: true }));
-    await assertFails(setDoc(doc(db, 'events/e1'), { kept: 'yes', keptBy: 'alice', keptAt: 5 }, { merge: true }));
+  it('nothing else about an event can change, no keeping under another uid, strangers cannot keep', async () => {
+    const db = household().firestore();
+    await assertFails(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: 'someone-else', keptAt: 5 }, { merge: true }));
+    await assertFails(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: H, keptAt: 5, status: 'failed' }, { merge: true }));
+    await assertFails(setDoc(doc(db, 'events/e1'), { kept: 'yes', keptBy: H, keptAt: 5 }, { merge: true }));
     await assertFails(setDoc(doc(db, 'events/e1'), { bytes: 0 }, { merge: true }));
-    await assertFails(setDoc(doc(as('mallory').firestore(), 'events/e1'), { kept: true, keptBy: 'mallory', keptAt: 5 }, { merge: true }));
-    await assertFails(setDoc(doc(db, 'events/new'), { kept: true, keptBy: 'alice', keptAt: 5 }));
+    await assertFails(setDoc(doc(stranger().firestore(), 'events/e1'), { kept: true, keptBy: 'stranger', keptAt: 5 }, { merge: true }));
+    await assertFails(setDoc(doc(db, 'events/new'), { kept: true, keptBy: H, keptAt: 5 }));
+  });
+  it('a clip that would push kept clips past the kept limit cannot be kept (Storage would start billing)', async () => {
+    const db = household().firestore();
+    await assertFails(setDoc(doc(db, 'events/big'), { kept: true, keptBy: H, keptAt: 5 }, { merge: true }));
+    await assertSucceeds(setDoc(doc(db, 'events/e1'), { kept: true, keptBy: H, keptAt: 5 }, { merge: true }));
   });
 });
 
 describe('storage', () => {
-  it('members read clips and snapshots', async () => {
-    await assertSucceeds(getBytes(ref(as('alice').storage(), 'events/e1/snapshot.jpg')));
+  it('the household reads clips and snapshots', async () => {
+    await assertSucceeds(getBytes(ref(household().storage(), 'events/e1/snapshot.jpg')));
   });
   it('strangers and visitors cannot read them', async () => {
-    await assertFails(getBytes(ref(as('mallory').storage(), 'events/e1/snapshot.jpg')));
-    await assertFails(getBytes(ref(as(null).storage(), 'events/e1/snapshot.jpg')));
+    for (const ctx of outsiders()) await assertFails(getBytes(ref(ctx.storage(), 'events/e1/snapshot.jpg')));
   });
   it('nobody uploads from a client', async () => {
-    await assertFails(uploadBytes(ref(as('alice').storage(), 'events/e1/clip.mp4'), new Uint8Array([1])));
-    await assertFails(uploadBytes(ref(as('alice').storage(), 'other/x.bin'), new Uint8Array([1])));
+    await assertFails(uploadBytes(ref(household().storage(), 'events/e1/clip.mp4'), new Uint8Array([1])));
+    await assertFails(uploadBytes(ref(household().storage(), 'other/x.bin'), new Uint8Array([1])));
   });
 });
 
 describe('household mode', () => {
-  it('a member sets home/away/off signed as themselves; nothing else in status is writable; strangers cannot', async () => {
-    const db = as('alice').firestore();
-    await assertSucceeds(setDoc(doc(db, 'status/mode'), { mode: 'home', by: 'alice', at: 5 }));
-    await assertSucceeds(setDoc(doc(db, 'status/mode'), { mode: 'disarmed', by: 'alice', at: 6 }));
-    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'party', by: 'alice', at: 7 }));
-    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'away', by: 'bob', at: 7 }));
-    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'away', by: 'alice', at: 7, x: 1 }));
+  it('the household sets home/away/off signed as itself; nothing else in status is writable; strangers cannot', async () => {
+    const db = household().firestore();
+    await assertSucceeds(setDoc(doc(db, 'status/mode'), { mode: 'home', by: H, at: 5 }));
+    await assertSucceeds(setDoc(doc(db, 'status/mode'), { mode: 'disarmed', by: H, at: 6 }));
+    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'party', by: H, at: 7 }));
+    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'away', by: 'someone-else', at: 7 }));
+    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'away', by: H, at: 7, x: 1 }));
     await assertFails(setDoc(doc(db, 'status/recorder'), { at: 9 }));
-    await assertFails(setDoc(doc(as('mallory').firestore(), 'status/mode'), { mode: 'away', by: 'mallory', at: 7 }));
-    await assertSucceeds(getDoc(doc(as('bob').firestore(), 'status/mode')));
+    await assertFails(setDoc(doc(stranger().firestore(), 'status/mode'), { mode: 'away', by: 'stranger', at: 7 }));
+    await assertSucceeds(getDoc(doc(db, 'status/mode')));
+  });
+  it('nobody deletes the mode (or any status doc)', async () => {
+    const db = household().firestore();
+    await assertSucceeds(setDoc(doc(db, 'status/mode'), { mode: 'home', by: H, at: 5 }));
+    await assertFails(deleteDoc(doc(db, 'status/mode')));
+    await assertFails(deleteDoc(doc(db, 'status/recorder')));
+    await assertFails(deleteDoc(doc(stranger().firestore(), 'status/mode')));
   });
 });
 
 describe('snapshots', () => {
-  it('members read stills (doc and file); nobody writes them; strangers read nothing', async () => {
+  it('the household reads stills (doc and file); nobody writes them; strangers read nothing', async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), 'snaps/s1'), { at: 1, path: 'snaps/s1.jpg' });
       await uploadBytes(ref(ctx.storage(), 'snaps/s1.jpg'), new Uint8Array([1]));
     });
-    await assertSucceeds(getDoc(doc(as('alice').firestore(), 'snaps/s1')));
-    await assertSucceeds(getBytes(ref(as('alice').storage(), 'snaps/s1.jpg')));
-    await assertFails(setDoc(doc(as('alice').firestore(), 'snaps/s2'), { at: 2 }));
-    await assertFails(uploadBytes(ref(as('alice').storage(), 'snaps/s2.jpg'), new Uint8Array([1])));
-    await assertFails(getDoc(doc(as('mallory').firestore(), 'snaps/s1')));
-    await assertFails(getBytes(ref(as('mallory').storage(), 'snaps/s1.jpg')));
+    await assertSucceeds(getDoc(doc(household().firestore(), 'snaps/s1')));
+    await assertSucceeds(getBytes(ref(household().storage(), 'snaps/s1.jpg')));
+    await assertFails(setDoc(doc(household().firestore(), 'snaps/s2'), { at: 2 }));
+    await assertFails(uploadBytes(ref(household().storage(), 'snaps/s2.jpg'), new Uint8Array([1])));
+    for (const ctx of outsiders()) {
+      await assertFails(getDoc(doc(ctx.firestore(), 'snaps/s1')));
+      await assertFails(getBytes(ref(ctx.storage(), 'snaps/s1.jpg')));
+    }
   });
 });
 

@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { addDoc, collection, doc, getDoc, limit, onSnapshot, orderBy, query, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { afterPress, eventAt, ringAgo } from './talk';
+import { stillMs } from './testflags';
 import { useFileUrl, useNow } from './data';
 import { recorderState } from './Activity';
 import { clock, weekday } from './time';
 import { LiveController, pickIce, type Signal } from './liveSession';
 import type { RecorderStatus } from './types';
 
-const STILL_MS = Number(new URLSearchParams(location.search).get('still') ?? 5 * 60_000);
+// ?still=<ms> shortens the 'still watching?' timer for tests; dev builds only, so a link can't break live view.
+const STILL_MS = stillMs(import.meta.env.DEV, location.search);
 const standalone = () => !!(navigator as { standalone?: boolean }).standalone || matchMedia('(display-mode: standalone)').matches;
 
 /** The shell keeps one session for the whole app, so switching tabs doesn't hang up. It ends when the page goes away

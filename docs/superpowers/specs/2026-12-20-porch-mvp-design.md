@@ -1,14 +1,14 @@
 # Porch MVP — design (2026-12-20)
 
 ## Intent
-The apartment's Ring doorbell (a roommate's device) has no subscription, so Ring keeps no video history and sends no
-person/package alerts. Porch records every ring and motion event itself and gives all three roommates a
+The household's Ring doorbell has no subscription, so Ring keeps no video history and sends no
+person/package alerts. Porch records every ring and motion event itself and gives everyone in the household a
 home-screen app with the history and their own alerts. Ring's free features (live view, ring alerts, talk) stay in
 the Ring app until Porch does live view itself (N2).
 
 ## Goals (MVP)
 - Every ring and motion event → a snapshot right away and a 30 s clip with audio, kept 30 days.
-- All three roommates: own login, own alert switches (rings, motion), push to their iPhone home-screen app.
+- Everyone in the household: own login, own alert switches (rings, motion), push to their iPhone home-screen app.
 - Works away from home. Old clips stay viewable when the PC is off.
 - Shows when the recorder is off, so a missing visit is explained ("Not saved").
 
@@ -19,7 +19,7 @@ Anti-goals: no strangers' faces stored, no open sign-up, no clips/keys/tokens in
 ## Approaches considered
 - **A. Firebase + GitHub Pages PWA (picked).** PC uploads; app reads Firebase; push from the PC.
 - B. PC serves everything through a Cloudflare Tunnel + Access: needs a domain; history dark when the PC is off.
-- C. Roommates join Tailscale: an extra app for them; fails "easy for roommates".
+- C. Everyone joins Tailscale: an extra app for each person; fails "easy for everyone".
 
 ## Design
 - **Recorder** (`recorder/`, Node 24, TypeScript run by tsx): ring-client-api 15 with a refresh token in

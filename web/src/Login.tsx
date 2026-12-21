@@ -28,7 +28,7 @@ export function Login({ onHowToInstall }: { onHowToInstall?: () => void }) {
       <div className="capbar" aria-hidden />
       <div className="logo" aria-hidden><Logo /></div>
       <h1>Porch</h1>
-      <p className="sub">The front door, for the three of you.</p>
+      <p className="sub">Your front door, on your phone.</p>
       <label><span>Household code</span><input type="password" autoComplete="current-password" autoCapitalize="none" value={code} onChange={(e) => setCode(e.target.value)} required /></label>
       <input type="hidden" autoComplete="username" value={HOUSEHOLD_EMAIL} readOnly />
       {msg && <p className="msg" role="status">{msg}</p>}

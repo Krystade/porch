@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import { cspPlugin } from './csp.ts';
 
 export default defineConfig({
   base: '/porch/',
@@ -8,6 +9,7 @@ export default defineConfig({
   preview: { port: 5292, strictPort: true },
   plugins: [
     react(),
+    cspPlugin(),
     VitePWA({
       strategies: 'injectManifest', srcDir: 'src', filename: 'sw.ts', injectRegister: false,
       manifest: {
