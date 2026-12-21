@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { addDoc, collection, doc, onSnapshot, updateDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { afterPress } from './talk';
+import { stillMs } from './testflags';
 
 type Phase = { s: 'idle' } | { s: 'connecting' } | { s: 'live' } | { s: 'ended'; why: string } | { s: 'error'; why: string };
 
 const STUN = [{ urls: 'stun:stun.l.google.com:19302' }];
-const STILL_MS = Number(new URLSearchParams(location.search).get('still') ?? 5 * 60_000);
+// ?still=<ms> shortens the "still watching?" timer for tests; dev builds only, so a link can't break live view.
+const STILL_MS = stillMs(import.meta.env.DEV, location.search);
 
 /** Live view through the home PC: we send a WebRTC offer via Firestore, the PC answers and forwards Ring's stream. */
 export function Live({ cameraId, cameraName, autoStart }: { cameraId?: string; cameraName?: string; autoStart?: boolean }) {

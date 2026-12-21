@@ -1,5 +1,6 @@
 // Public by design (Firebase web config + the VAPID *public* key). Security is in firestore.rules / storage.rules.
-export const EMU = import.meta.env.VITE_EMU === '1';
+// Emulator wiring only exists in dev builds: a production bundle can never be pointed at 127.0.0.1.
+export const EMU = import.meta.env.DEV && import.meta.env.VITE_EMU === '1';
 export const firebaseConfig = EMU
   ? { apiKey: 'demo', authDomain: 'demo-porch.firebaseapp.com', projectId: 'demo-porch', storageBucket: 'demo-porch.appspot.com', appId: 'demo' }
   : { apiKey: 'AIzaSyBCStMys08F-FsHAzdnugbFO27BxhsenuY', authDomain: 'krystade-porch.firebaseapp.com', projectId: 'krystade-porch',
