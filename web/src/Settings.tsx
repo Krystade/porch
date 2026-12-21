@@ -79,6 +79,7 @@ export function Settings({ uid, status: st, alerts, push, onHowToInstall }: {
         {p.motion && <Switch label="Only people" sub="Skip motion with nobody in it (Ring's labels, during its plan)" on={p.peopleOnly} disabled={off} onClick={() => toggle('peopleOnly')} />}
         <Switch label="Packages" sub="Delivered, and still out there 2 h later" on={p.packages} disabled={off} onClick={() => toggle('packages')} />
         <Switch label="Daily summary" sub="Today at the door, at 9 PM" on={p.summary} disabled={off} onClick={() => toggle('summary')} />
+        <Switch label="Porch offline" sub="The home PC stopped checking in for 10 min, and when it's back" on={p.offlineAlerts} disabled={off} onClick={() => toggle('offlineAlerts')} />
         {err && <div className="note err" role="status">{err}</div>}
         <button className="row-btn tint" onClick={() => sendTest()} disabled={!on || test?.s === 'sending'} data-testid="test-alert">
           {test?.s === 'sending' ? 'Sending test alert…' : 'Send test alert'}

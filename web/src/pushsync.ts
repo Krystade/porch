@@ -2,8 +2,8 @@
 // The device doc is members/{uid}/devices/{id}, id = hash of the push endpoint. This phone's last switches and id are
 // also kept locally, so a subscription iOS dropped, or the PC deleted after a 410, is put back on the next open.
 
-export interface Prefs { rings: boolean; motion: boolean; peopleOnly: boolean; packages: boolean; summary: boolean }
-export const NO_PREFS: Prefs = { rings: false, motion: false, peopleOnly: false, packages: false, summary: false };
+export interface Prefs { rings: boolean; motion: boolean; peopleOnly: boolean; packages: boolean; summary: boolean; offlineAlerts: boolean }
+export const NO_PREFS: Prefs = { rings: false, motion: false, peopleOnly: false, packages: false, summary: false, offlineAlerts: false };
 export const RINGS_ONLY: Prefs = { ...NO_PREFS, rings: true };
 export const anyOn = (p?: Prefs | null) => !!p && (p.rings || p.motion || p.packages || p.summary);
 

@@ -72,6 +72,9 @@ describe('firestore', () => {
     const db = household().firestore();
     await assertSucceeds(setDoc(doc(db, `members/${H}/devices/p`), { subscription: sub, rings: true, motion: true, ua: 'iPhone', updatedAt: 1 }));
     await assertSucceeds(getDoc(doc(db, `members/${H}/devices/p`)));
+    // The 'Porch offline' opt-in (read by the Cloudflare watchdog): a switch, nothing else.
+    await assertSucceeds(setDoc(doc(db, `members/${H}/devices/p`), { subscription: sub, rings: true, motion: false, offlineAlerts: true }));
+    await assertFails(setDoc(doc(db, `members/${H}/devices/p`), { subscription: sub, rings: true, motion: false, offlineAlerts: 'yes' }));
     await assertSucceeds(deleteDoc(doc(db, `members/${H}/devices/p`)));
     await assertFails(setDoc(doc(db, 'members/stranger/devices/p'), { subscription: sub, rings: true, motion: true }));
     await assertFails(setDoc(doc(stranger().firestore(), 'members/stranger/devices/p'), { subscription: sub, rings: true, motion: true }));

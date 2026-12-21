@@ -33,6 +33,7 @@ export const MSG = {
   cap: 'Live view stops after 30 minutes.',
   ended: 'Live view ended.',
   hidden: 'Live view paused while Porch was in the background.',
+  clock: "Couldn't start live view. Check that this phone's date and time are set automatically.",
 };
 
 /** Picks the relay set from status/ice: used only while it has at least 35 min left (a session is at most 30). */
@@ -152,7 +153,8 @@ export class LiveController {
         if (d.state === 'ended') this.finish({ s: 'ended', why: d.reason === '30 minute limit' ? MSG.cap : MSG.ended }, d.reason ?? 'pc-ended', false);
       });
     } catch (e) {
-      if (!stale()) this.fail('error', (e as Error).message || 'Live view failed.');
+      // The rules only accept an offer stamped within a minute of server time, so a denied write means a wrong clock.
+      if (!stale()) (e as { code?: string }).code === 'permission-denied' ? this.fail('clock', MSG.clock) : this.fail('error', (e as Error).message || 'Live view failed.');
     }
   }
 

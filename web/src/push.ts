@@ -43,10 +43,10 @@ function env(uid: string): PushEnv {
       const d = await getDoc(dev(id));
       if (!d.exists()) return null;
       const x = d.data();
-      return { rings: !!x.rings, motion: !!x.motion, peopleOnly: !!x.peopleOnly, packages: !!x.packages, summary: !!x.summary };
+      return { rings: !!x.rings, motion: !!x.motion, peopleOnly: !!x.peopleOnly, packages: !!x.packages, summary: !!x.summary, offlineAlerts: !!x.offlineAlerts };
     },
     writeDevice: (id, s, p) => setDoc(dev(id), {
-      subscription: { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } }, rings: p.rings, motion: p.motion, peopleOnly: p.peopleOnly, packages: p.packages, summary: p.summary,
+      subscription: { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } }, rings: p.rings, motion: p.motion, peopleOnly: p.peopleOnly, packages: p.packages, summary: p.summary, offlineAlerts: p.offlineAlerts,
       ua: navigator.userAgent.slice(0, 120), updatedAt: Date.now(),
     }),
     deleteDevice: (id) => deleteDoc(dev(id)),

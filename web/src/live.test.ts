@@ -116,6 +116,13 @@ describe('live session', () => {
     expect(r.watchers.size).toBe(0);
   });
 
+  it('an offer the rules refuse (phone clock off by over a minute) says to check the clock', async () => {
+    const r = rig({ writeOffer: () => Promise.reject(Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' })) });
+    r.ctl.start();
+    await tick(); r.pc().gathered(); await tick();
+    expect(r.ctl.phase).toEqual({ s: 'error', why: MSG.clock });
+  });
+
   it('an offer write that never lands fails at 8 s with its own message', async () => {
     const r = rig({ writeOffer: () => new Promise(() => {}) });
     r.ctl.start();
