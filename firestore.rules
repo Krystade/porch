@@ -47,6 +47,23 @@ service cloud.firestore {
         && request.resource.data.state == 'end';
       allow delete: if false;
     }
+    // Phone-side Live diagnostics (one record per session, kept 7 days by the PC). Fixed keys, small values.
+    match /livelog/{id} {
+      allow read: if member();
+      allow create: if member()
+        && request.resource.data.keys().hasOnly(['by', 'at', 'live', 'result', 'reason', 'error', 'ms', 'reconnects', 'phases', 'local', 'remote', 'pair', 'turn', 'frames', 'kbps', 'lost', 'standalone'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at is int
+        && request.resource.data.result is string && request.resource.data.result.size() <= 20
+        && request.resource.data.get('reason', '') is string && request.resource.data.get('reason', '').size() <= 40
+        && request.resource.data.get('error', '') is string && request.resource.data.get('error', '').size() <= 300
+        && request.resource.data.get('live', '') is string && request.resource.data.get('live', '').size() <= 40
+        && request.resource.data.get('pair', '') is string && request.resource.data.get('pair', '').size() <= 40
+        && request.resource.data.get('phases', {}) is map && request.resource.data.get('phases', {}).size() <= 8
+        && request.resource.data.get('local', {}) is map && request.resource.data.get('local', {}).size() <= 4
+        && request.resource.data.get('remote', {}) is map && request.resource.data.get('remote', {}).size() <= 4;
+      allow update, delete: if false;
+    }
     match /snaps/{id} { allow read: if member(); allow write: if false; }
     match /status/{id} {
       allow read: if member();

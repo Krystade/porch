@@ -163,3 +163,37 @@ describe('snapshots', () => {
     await assertFails(getBytes(ref(as('mallory').storage(), 'snaps/s1.jpg')));
   });
 });
+
+describe('live view relay and diagnostics', () => {
+  it('members read status/ice and status/live; nobody writes them; strangers read neither', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'status/ice'), { iceServers: [{ urls: 'turn:t.example:3478', username: 'u', credential: 'c' }], expires: 9 });
+      await setDoc(doc(ctx.firestore(), 'status/live'), { ready: true, at: 1 });
+    });
+    await assertSucceeds(getDoc(doc(as('alice').firestore(), 'status/ice')));
+    await assertSucceeds(getDoc(doc(as('alice').firestore(), 'status/live')));
+    await assertFails(setDoc(doc(as('alice').firestore(), 'status/ice'), { iceServers: [], expires: 1 }));
+    await assertFails(setDoc(doc(as('alice').firestore(), 'status/live'), { ready: false, at: 2 }));
+    await assertFails(getDoc(doc(as('mallory').firestore(), 'status/ice')));
+    await assertFails(getDoc(doc(as(null).firestore(), 'status/ice')));
+  });
+  const log = { by: 'alice', at: 5, live: 's1', result: 'error', reason: 'answer-timeout', error: 'x', ms: 100, reconnects: 0,
+    phases: { written: 1 }, local: { host: 1, srflx: 1, relay: 0 }, remote: {}, pair: 'srflx/host', turn: false, standalone: true };
+  it('a member writes one diagnostics record as themselves, and members read it', async () => {
+    await assertSucceeds(setDoc(doc(as('alice').firestore(), 'livelog/l1'), log));
+    await assertSucceeds(getDoc(doc(as('bob').firestore(), 'livelog/l1')));
+  });
+  it('no extra keys, no forged author, no huge text, no edits or deletes, strangers locked out', async () => {
+    const db = as('alice').firestore();
+    await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, sdp: 'v=0' }));
+    await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, by: 'bob' }));
+    await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, error: 'x'.repeat(301) }));
+    await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, phases: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`p${i}`, i])) }));
+    await assertFails(setDoc(doc(db, 'livelog/l2'), { ...log, at: 'now' }));
+    await assertSucceeds(setDoc(doc(db, 'livelog/l2'), log));
+    await assertFails(setDoc(doc(db, 'livelog/l2'), { result: 'live' }, { merge: true }));
+    await assertFails(deleteDoc(doc(db, 'livelog/l2')));
+    await assertFails(setDoc(doc(as('mallory').firestore(), 'livelog/l3'), { ...log, by: 'mallory' }));
+    await assertFails(getDoc(doc(as('mallory').firestore(), 'livelog/l2')));
+  });
+});
