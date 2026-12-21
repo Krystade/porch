@@ -1,141 +1,195 @@
-import { useEffect, useRef, useState } from 'react';
-import { addDoc, collection, doc, onSnapshot, updateDoc } from 'firebase/firestore';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { addDoc, collection, doc, getDoc, limit, onSnapshot, orderBy, query, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { afterPress } from './talk';
+import { afterPress, eventAt, ringAgo } from './talk';
+import { useFileUrl, useNow } from './data';
+import { recorderState } from './Activity';
+import { clock, weekday } from './time';
+import { HIDDEN_END_MS, LiveController, pickIce, type Signal } from './liveSession';
+import type { RecorderStatus } from './types';
 
-type Phase = { s: 'idle' } | { s: 'connecting' } | { s: 'live' } | { s: 'ended'; why: string } | { s: 'error'; why: string };
-
-const STUN = [{ urls: 'stun:stun.l.google.com:19302' }];
 const STILL_MS = Number(new URLSearchParams(location.search).get('still') ?? 5 * 60_000);
+const standalone = () => !!(navigator as { standalone?: boolean }).standalone || matchMedia('(display-mode: standalone)').matches;
+
+/** The shell keeps one session for the whole app, so switching tabs doesn't hang up. It ends when the page goes away
+ *  or stays in the background for 30 s (the doorbell battery would otherwise keep streaming to nobody). */
+export function useLiveController() {
+  const ctl = useMemo(() => new LiveController({
+    makePc: (cfg) => new RTCPeerConnection(cfg),
+    iceServers: async () => pickIce((await getDoc(doc(db, 'status', 'ice'))).data() as never),
+    writeOffer: async (sdp) => (await addDoc(collection(db, 'live'), { by: auth.currentUser!.uid, offer: sdp, at: Date.now(), state: 'offer', ...(camRef.id ? { cameraId: camRef.id } : {}) })).id,
+    watch: (id, cb) => onSnapshot(doc(db, 'live', id), (s) => cb(s.data() as Signal | undefined), () => {}),
+    endDoc: (id) => updateDoc(doc(db, 'live', id), { state: 'end' }),
+    writeLog: (id, log) => setDoc(id ? doc(db, 'livelog', id) : doc(collection(db, 'livelog')), { by: auth.currentUser!.uid, ...log }),
+    standalone: standalone(),
+  }, STILL_MS), []);
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const vis = () => {
+      clearTimeout(t);
+      if (document.visibilityState === 'hidden') t = setTimeout(() => ctl.pause('hidden'), HIDDEN_END_MS);
+    };
+    const hide = () => ctl.pause('pagehide');
+    document.addEventListener('visibilitychange', vis);
+    addEventListener('pagehide', hide);
+    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', vis); removeEventListener('pagehide', hide); ctl.stop('signout'); };
+  }, [ctl]);
+  return ctl;
+}
+const camRef: { id?: string } = {};
+
+function useLive(ctl: LiveController) {
+  return useSyncExternalStore((f) => ctl.subscribe(f), () => `${ctl.phase.s}|${'why' in ctl.phase ? ctl.phase.why : ''}|${ctl.stillUntil}|${ctl.stream?.getTracks().length ?? -1}`);
+}
+
+interface Pic { at: number; path: string }
+/** Newest hourly still or visit snapshot, whichever is newer. */
+function useLatestPicture(): Pic | null {
+  const [snap, setSnap] = useState<Pic | null>(null);
+  const [ev, setEv] = useState<Pic | null>(null);
+  useEffect(() => onSnapshot(query(collection(db, 'snaps'), orderBy('at', 'desc'), limit(1)),
+    (s) => { const d = s.docs[0]?.data(); setSnap(d?.path ? { at: d.at, path: d.path } : null); }, () => setSnap(null)), []);
+  useEffect(() => onSnapshot(query(collection(db, 'events'), orderBy('at', 'desc'), limit(5)),
+    (s) => { const d = s.docs.map((x) => x.data()).find((x) => x.snapshot); setEv(d ? { at: d.at, path: d.snapshot } : null); }, () => setEv(null)), []);
+  return !snap ? ev : !ev ? snap : snap.at >= ev.at ? snap : ev;
+}
+function useEventPicture(id: string | null): Pic | null {
+  const [p, setP] = useState<Pic | null>(null);
+  useEffect(() => {
+    if (!id) return;
+    return onSnapshot(doc(db, 'events', id), (s) => { const d = s.data(); setP(d?.snapshot ? { at: d.at, path: d.snapshot } : null); }, () => setP(null));
+  }, [id]);
+  return p;
+}
+function useLiveReady() {
+  const [r, setR] = useState(true);   // no status/live doc (older recorder) = assume ready
+  useEffect(() => onSnapshot(doc(db, 'status', 'live'), (s) => setR(s.get('ready') !== false), () => setR(true)), []);
+  return r;
+}
 
 /** Live view through the home PC: we send a WebRTC offer via Firestore, the PC answers and forwards Ring's stream. */
-export function Live({ cameraId, cameraName, autoStart }: { cameraId?: string; cameraName?: string; autoStart?: boolean }) {
-  const [phase, setPhase] = useState<Phase>({ s: 'idle' });
+export function Live({ ctl, status, eventId, autoStart, onSeeRing }: {
+  ctl: LiveController; status: RecorderStatus | null; eventId?: string | null; autoStart?: boolean; onSeeRing?: (id: string) => void;
+}) {
+  useLive(ctl);
+  const phase = ctl.phase;
+  const cam = status?.cameras?.[0];
+  camRef.id = cam?.id;
+  const now = useNow(1000);
+  const rec = recorderState(status, now);
+  const ready = useLiveReady();
+  const latest = useLatestPicture();
+  const rang = useEventPicture(eventId ?? null);
+  const pic = rang ?? latest;
+  const poster = useFileUrl(pic?.path);
+  const ringAt = rang?.at ?? (eventId ? eventAt(eventId) : null);
   const [muted, setMuted] = useState(true);
   const [talking, setTalking] = useState(false);
-  const [still, setStill] = useState(false);
   const [talkErr, setTalkErr] = useState<string | null>(null);
-  const audioTx = useRef<RTCRtpTransceiver | null>(null);
-  const mic = useRef<MediaStream | null>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const stopRef = useRef<() => void>(() => {});
-  const keepRef = useRef<() => void>(() => {});
-
-  useEffect(() => () => stopRef.current(), []);
-  const started = useRef(false);
-  useEffect(() => { if (autoStart && !started.current) { started.current = true; start(); } }, [autoStart]);
-  const press = useRef<{ at: number; was: boolean } | null>(null);
   const [holding, setHolding] = useState(false);
-
-  async function start() {
-    stopRef.current();
-    if (typeof RTCPeerConnection === 'undefined') { setPhase({ s: 'error', why: "This browser can't do live view." }); return; }
-    setPhase({ s: 'connecting' });
-    const pc = new RTCPeerConnection({ iceServers: STUN });
-    pc.addTransceiver('video', { direction: 'recvonly' });
-    // sendrecv with no track yet: Talk swaps the mic in later without renegotiating.
-    audioTx.current = pc.addTransceiver('audio', { direction: 'sendrecv' });
-    const stream = new MediaStream();
-    pc.ontrack = (e) => {
-      stream.addTrack(e.track);
-      const v = videoRef.current;
-      if (v && v.srcObject !== stream) { v.srcObject = stream; v.play().catch(() => {}); }
-    };
-    let docId: string | null = null, unsub = () => {}, done = false;
-    let ask: ReturnType<typeof setTimeout> | undefined, give: ReturnType<typeof setTimeout> | undefined;
-    const finish = (p: Phase, tellPc = true) => {
-      if (done) return;
-      done = true;
-      clearTimeout(ask); clearTimeout(give); setStill(false);
-      unsub(); pc.close();
-      mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; audioTx.current = null; setTalking(false);
-      if (tellPc && docId) updateDoc(doc(db, 'live', docId), { state: 'end' }).catch(() => {});
-      if (videoRef.current) videoRef.current.srcObject = null;
-      setPhase(p);
-    };
-    stopRef.current = () => finish({ s: 'idle' });
-    // Battery doorbell: every 5 min ask "still watching?" and hang up if nobody answers in 30 s.
-    const arm = () => { clearTimeout(ask); ask = setTimeout(() => { setStill(true); give = setTimeout(() => finish({ s: 'ended', why: 'Stopped to save the doorbell battery.' }), 30_000); }, STILL_MS); };
-    keepRef.current = () => { clearTimeout(give); setStill(false); arm(); };
-    arm();
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') setPhase({ s: 'live' });
-      if (pc.connectionState === 'failed') finish({ s: 'error', why: "Couldn't connect to the home PC from this network." });
-    };
-    try {
-      await pc.setLocalDescription(await pc.createOffer());
-      await new Promise<void>((res) => {
-        if (pc.iceGatheringState === 'complete') return res();
-        const t = setTimeout(res, 2500);
-        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') { clearTimeout(t); res(); } };
-      });
-      const ref = await addDoc(collection(db, 'live'), {
-        by: auth.currentUser!.uid, offer: pc.localDescription!.sdp, at: Date.now(), state: 'offer', ...(cameraId ? { cameraId } : {}),
-      });
-      docId = ref.id;
-      const timeout = setTimeout(() => finish({ s: 'error', why: "The home PC didn't answer. Is the recorder on?" }), 25_000);
-      unsub = onSnapshot(ref, async (s) => {
-        const d = s.data() as { state: string; answer?: string; error?: string; reason?: string } | undefined;
-        if (!d) return;
-        if (d.state === 'answer' && d.answer && !pc.remoteDescription) {
-          clearTimeout(timeout);
-          await pc.setRemoteDescription({ type: 'answer', sdp: d.answer });
-        }
-        if (d.state === 'error') { clearTimeout(timeout); finish({ s: 'error', why: d.error ?? 'Live view failed.' }, false); }
-        if (d.state === 'ended') finish({ s: 'ended', why: d.reason === '30 minute limit' ? 'Live view stops after 30 minutes.' : 'Live view ended.' }, false);
-      });
-    } catch (e) {
-      finish({ s: 'error', why: (e as Error).message });
-    }
-  }
-
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const mic = useRef<MediaStream | null>(null);
+  const press = useRef<{ at: number; was: boolean } | null>(null);
   const want = useRef(false);   // a release can land while the mic is still opening
+  const on = ctl.active;
+  const canWatch = rec.online && ready;
+
+  // Live ending closes the mic and clears its error.
+  useEffect(() => {
+    ctl.onEnd = () => { mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; setTalking(false); setTalkErr(null); };
+    return () => { ctl.onEnd = () => { mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; }; };
+  }, [ctl]);
+  const started = useRef(false);
+  useEffect(() => { if (autoStart && !started.current && !ctl.active) { started.current = true; ctl.start(); } }, [autoStart, ctl]);
+
+  // Show the stream; tell the session when a decoded frame is actually on screen.
+  const stream = ctl.stream;
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.srcObject !== stream) { v.srcObject = stream; if (stream) v.play().catch(() => {}); }
+    if (!stream) return;
+    let off = false;
+    const got = () => { if (!off && v.videoWidth > 0) ctl.frame(); };
+    const rvfc = (v as HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }).requestVideoFrameCallback;
+    if (rvfc) rvfc.call(v, got);
+    v.addEventListener('playing', got);
+    v.addEventListener('resize', got);
+    if (v.videoWidth > 0 && !v.paused) got();
+    return () => { off = true; v.removeEventListener('playing', got); v.removeEventListener('resize', got); };
+  }, [stream, ctl, phase.s]);
+
   async function talkOff() {
     want.current = false;
-    await audioTx.current?.sender.replaceTrack(null).catch(() => {});
+    await ctl.audioTx?.sender.replaceTrack(null).catch(() => {});
     setTalking(false);
   }
   // The mic stays open between talks for the rest of this live view (no re-prompt, no delay); it closes when live ends.
   async function talkOn() {
     setTalkErr(null);
-    const tx = audioTx.current;
+    const tx = ctl.audioTx;
     if (!tx) return;
     want.current = true;
     try {
       mic.current ??= await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-      if (!want.current || audioTx.current !== tx) return;
+      if (!want.current || ctl.audioTx !== tx) return;
       await tx.sender.replaceTrack(mic.current.getAudioTracks()[0]);
       setMuted(false);   // you'll want to hear the reply
       setTalking(true);
     } catch {
-      setTalkErr('Porch needs the microphone to talk. Allow it in Settings › Safari › Microphone.');
+      setTalkErr("Porch couldn't use the microphone. Allow microphone access for Porch, then tap Talk again.");
     }
   }
 
-  const on = phase.s === 'connecting' || phase.s === 'live';
+  const camName = cam?.name ?? 'Front Door';
+  const line = !rec.online
+    ? (rec.since ? `Recorder offline since ${clock(rec.since)}${now - rec.since > 86_400_000 ? ` ${weekday(rec.since)}` : ''}` : "The recorder hasn't checked in yet")
+    : !ready ? 'Live view is restarting on the home PC'
+    : pic ? `${camName} · picture from ${clock(pic.at)}` : camName;
+  const stillLeft = ctl.stillUntil != null ? Math.max(0, Math.ceil((ctl.stillUntil - now) / 1000)) : null;
+  const showRing = !!eventId && phase.s !== 'live';
+
   return (
     <div className="page live-page">
       <h1 className="big">Live</h1>
-      <div className="live-frame" data-testid="live-frame">
+      <div className={`live-frame ${phase.s}`} data-testid="live-frame">
+        {poster && <img className={`live-poster ${on ? '' : 'dim'}`} src={poster} alt="" />}
         <video ref={videoRef} playsInline autoPlay muted={muted} data-testid="live-video" className={phase.s === 'live' ? 'on' : ''} />
-        {phase.s === 'connecting' && <div className="live-over"><span className="spin" /> Connecting to {cameraName ?? 'the door'}…</div>}
         {phase.s === 'live' && <span className="live-badge"><i />LIVE</span>}
-        {phase.s === 'live' && still && (
-          <div className="live-over still"><p>Still watching?</p><button className="btn primary" onClick={() => keepRef.current()} data-testid="live-keep">Keep watching</button></div>
+        {(phase.s === 'connecting' || phase.s === 'waiting' || phase.s === 'reconnecting') && (
+          <div className="live-over busy" role="status">
+            <span className="spin" />
+            <span>{phase.s === 'connecting' ? `Connecting to ${camName}…` : phase.s === 'waiting' ? 'Waiting for picture…' : 'Reconnecting…'}</span>
+          </div>
+        )}
+        {!on && (
+          <div className="live-over">
+            {phase.s === 'ended' && <p className="muted">{phase.why}</p>}
+            {phase.s === 'error' && <p className="err" role="status">{phase.why}</p>}
+            <button className="playbtn" onClick={() => ctl.start()} disabled={!canWatch} data-testid="live-start"
+              aria-label={phase.s === 'error' ? 'Try again' : phase.s === 'idle' ? 'Watch live' : 'Watch again'}>
+              <svg viewBox="0 0 24 24" aria-hidden><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
+            </button>
+            <span className="playlabel">{!canWatch ? 'Live unavailable' : phase.s === 'error' ? 'Try again' : phase.s === 'idle' ? 'Watch live' : 'Watch again'}</span>
+          </div>
         )}
         {phase.s === 'live' && (
           <button className="live-sound" onClick={() => setMuted(!muted)} aria-label={muted ? 'Turn sound on' : 'Turn sound off'}>
             {muted ? 'Sound off' : 'Sound on'}
           </button>
         )}
-        {!on && (
-          <div className="live-over">
-            {phase.s === 'ended' && <p className="muted">{phase.why}</p>}
-            {phase.s === 'error' && <p className="err" role="status">{phase.why}</p>}
-            <button className="btn primary" onClick={start} data-testid="live-start">{phase.s === 'idle' ? 'Watch live' : 'Watch again'}</button>
+        {phase.s === 'live' && stillLeft != null && (
+          <div className="still-pill" role="alertdialog" aria-label="Still watching?" data-testid="live-still">
+            <span>Still watching? Ends in 0:{String(stillLeft).padStart(2, '0')}</span>
+            <button onClick={() => ctl.stop('still-stop')} data-testid="live-still-stop">Stop</button>
+            <button className="primary" onClick={() => ctl.keep()} data-testid="live-keep">Keep watching</button>
           </div>
         )}
+        <div className={`live-status ${rec.online && ready ? '' : 'bad'}`} data-testid="live-status">
+          {showRing && ringAt ? <b>Rang {ringAgo(ringAt, now)} ago · </b> : null}{line}
+        </div>
       </div>
+      {showRing && onSeeRing && <button className="link" onClick={() => onSeeRing(eventId!)} data-testid="live-see-ring">See who rang</button>}
       {phase.s === 'live' && (
         <button className={`btn talk ${talking ? 'on' : ''}`} data-testid="live-talk" aria-pressed={talking}
           onPointerDown={(e) => { e.preventDefault(); press.current = { at: Date.now(), was: talking }; setHolding(true); if (!talking) talkOn(); }}
@@ -146,8 +200,8 @@ export function Live({ cameraId, cameraName, autoStart }: { cameraId?: string; c
           {!talking && <span className="talkhint">tap, or hold like a walkie-talkie</span>}
         </button>
       )}
-      {talkErr && <p className="note err" role="status">{talkErr}</p>}
-      {on && <button className="btn" onClick={() => stopRef.current()} data-testid="live-stop">Stop</button>}
+      {phase.s === 'live' && talkErr && <p className="note err" role="status" data-testid="talk-err">{talkErr}</p>}
+      {on && <button className="btn" onClick={() => ctl.stop()} data-testid="live-stop">Stop</button>}
       <p className="note">Live view runs through the home PC, so it only works while the recorder is on.</p>
     </div>
   );

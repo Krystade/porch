@@ -102,6 +102,14 @@ test('settings shows the recorder and the account; sign out', async ({ page }) =
   await expect(page.getByRole('button', { name: 'Open Porch' })).toBeVisible();
 });
 
+test('Live before any tap: the latest picture, the door and its time, a play button', async ({ page }) => {
+  await login(page);
+  await page.getByRole('button', { name: 'Live' }).last().click();
+  await expect(page.getByTestId('live-status')).toContainText(/Front Door · picture from \d/);
+  await expect(page.locator('.live-poster')).toBeVisible();
+  await expect(page.getByTestId('live-start')).toBeEnabled();
+});
+
 test('a recorder that stopped checking in shows the offline banner', async ({ page, request }) => {
   // Rules forbid clients writing status; the emulator's owner token bypasses them (test-only).
   const at = Date.now() - 47 * 60_000;
@@ -111,6 +119,9 @@ test('a recorder that stopped checking in shows the offline banner', async ({ pa
   await login(page);
   await expect(page.getByRole('alert')).toContainText('PC recorder offline since');
   await expect(page.getByTestId('recorder-state')).toHaveText('Recorder offline');
+  await page.getByRole('button', { name: 'Live' }).last().click();
+  await expect(page.getByTestId('live-status')).toContainText('Recorder offline since');
+  await expect(page.getByTestId('live-start')).toBeDisabled();
 });
 
 test('search: words match descriptions and names, chips filter, picking a hit opens it on its day', async ({ page }) => {
@@ -178,8 +189,9 @@ test('a ring alert (?live=1) opens Live already connecting, and drops the flag s
   await login(page);
   await expect(page.getByTestId('event-row').first()).toBeVisible();
   await page.goto('./?e=x&live=1');
-  // It dialled by itself (headless WebKit has no WebRTC, so there it stops at the browser message instead of connecting).
-  await expect(page.getByTestId('live-frame')).toContainText(/Connecting to|can't do live view/);
+  // It dialled by itself. Headless WebKit on Windows has no RTCPeerConnection: then (only then) the browser message is right.
+  const rtc = await page.evaluate(() => typeof RTCPeerConnection !== 'undefined');
+  await expect(page.getByTestId('live-frame')).toContainText(rtc ? /Connecting to|Waiting for picture|didn't answer/ : "This browser can't do live view.");
   await expect(page).not.toHaveURL(/live=1/);
   await page.reload();
   await expect(page.getByTestId('event-row').first()).toBeVisible();
