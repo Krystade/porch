@@ -1,0 +1,17 @@
+// Porch watchdog: every 5 minutes, is the recorder PC still writing its heartbeat (status/recorder.at)? If not for over
+// 10 minutes, one push to the devices that opted in (offlineAlerts), and another when it is back. Free plan throughout.
+// Secrets (SERVICE_ACCOUNT, VAPID_*) are set with `npm run setup-secrets`, never in this file (README.md).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "porch-watchdog",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "vars": {
+    "FIREBASE_PROJECT": "krystade-porch",
+    // Where a tap on the alert lands.
+    "APP_URL": "https://krystade.github.io/porch/"
+  },
+  "triggers": { "crons": ["*/5 * * * *"] }
+}
