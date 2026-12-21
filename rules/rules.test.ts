@@ -163,3 +163,27 @@ describe('snapshots', () => {
     await assertFails(getBytes(ref(as('mallory').storage(), 'snaps/s1.jpg')));
   });
 });
+
+describe('test alerts', () => {
+  it('a member asks for a test alert signed as themselves, reads it back, and can watch it after the PC deletes it', async () => {
+    const db = as('alice').firestore();
+    await assertSucceeds(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice', at: 5 }));
+    await assertSucceeds(getDoc(doc(db, 'pushtest/dev1')));
+    await assertSucceeds(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice', at: 6 }));   // asking again
+    await assertSucceeds(getDoc(doc(db, 'pushtest/gone')));                             // no such request: nothing to leak
+  });
+  it('no requests as someone else or with extra fields, no reading or overwriting others, no deletes, strangers locked out', async () => {
+    const db = as('alice').firestore();
+    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: 'bob', at: 5 }));
+    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice', at: 5, url: 'https://evil' }));
+    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice', at: '5' }));
+    await assertFails(setDoc(doc(db, 'pushtest/dev1'), { by: 'alice' }));
+    await assertSucceeds(setDoc(doc(as('bob').firestore(), 'pushtest/bobs'), { by: 'bob', at: 5 }));
+    await assertFails(getDoc(doc(db, 'pushtest/bobs')));
+    await assertFails(setDoc(doc(db, 'pushtest/bobs'), { by: 'alice', at: 6 }));
+    await assertFails(deleteDoc(doc(as('bob').firestore(), 'pushtest/bobs')));
+    await assertFails(setDoc(doc(as('mallory').firestore(), 'pushtest/m'), { by: 'mallory', at: 5 }));
+    await assertFails(setDoc(doc(as(null).firestore(), 'pushtest/x'), { by: 'x', at: 5 }));
+    await assertFails(getDoc(doc(as('mallory').firestore(), 'pushtest/gone')));
+  });
+});

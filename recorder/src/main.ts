@@ -7,6 +7,7 @@ import { Pusher, vapidSender } from './push.ts';
 import { type Mode, Recorder, eventId } from './pipeline.ts';
 import { ringDoorbells } from './ring.ts';
 import { serveLive } from './live.ts';
+import { serveTestPush } from './testpush.ts';
 import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
 import { listener } from './listen.ts';
@@ -47,6 +48,7 @@ async function main() {
   await beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`));   // past this point nothing may throw: a retry would attach twice
   setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
   serveLive(store.db, cams, log);
+  serveTestPush(store.db, vapidSender(cfg.vapid), log, cfg.appUrl || '/porch/');
   scheduleSummary(store, pusher, cfg.appUrl ?? '', log);
   scheduleSnaps(store, cams, log);
   // Visits from the last day that never got Ring's analysis (recorder restarted before it arrived).
