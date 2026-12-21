@@ -1,5 +1,5 @@
 :root { color-scheme: dark; --bg:#000; --card:#1C1C1E; --card2:#2C2C2E; --sep:#38383A; --label:#F2F2F7; --sec:#8E8E93; --ter:#636366;
-  --ring:#FFB340; --motion:#5AC8FA; --live:#FF453A; --ok:#30D158; --tint:#FFB340;
+  --ring:#1C9BE6; --motion:#A08CFF; --live:#FF453A; --ok:#30D158; --tint:#1C9BE6;
   --top: env(safe-area-inset-top); --bottom: env(safe-area-inset-bottom); }
 * { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
 html, body { background:var(--bg); color:var(--label); font:15px/1.35 -apple-system,"SF Pro Text","Segoe UI",system-ui,sans-serif; -webkit-font-smoothing:antialiased; }
@@ -14,7 +14,7 @@ input { font:inherit; }
 .spin { width:12px; height:12px; border:2px solid rgba(255,255,255,.25); border-top-color:#fff; border-radius:50%; display:inline-block; animation:spin 1s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
 .btn { display:block; width:100%; text-align:center; padding:14px; border-radius:12px; background:var(--card2); font-weight:600; font-size:17px; text-decoration:none; color:var(--label); }
-.btn.primary { background:var(--tint); color:#000; }
+.btn.primary { background:var(--tint); color:#fff; }
 .btn:disabled { opacity:.5; }
 .link { color:var(--tint); font-size:15px; padding:12px; display:block; margin:0 auto; }
 .msg { color:#FFB4AB; font-size:14px; margin:8px 0; }
