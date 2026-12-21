@@ -16,5 +16,9 @@ export interface CameraSource {
   /** Rings/motion the camera's own service logged after `since` (for visits missed while the recorder was off). */
   /** The camera service's own analysis of a visit (null until it's ready). */
   describe?(kind: EventKind, at: number): Promise<Description | null>;
+  /** True while the camera service records visits itself (a paid plan or trial): then we fetch its clip instead of streaming. */
+  cloudRecording?(): boolean;
+  /** The service's own recording of a visit, once it's saved (null until then). */
+  cloudClip?(kind: EventKind, at: number): Promise<{ url: string; durationS: number } | null>;
   pastEvents?(since: number): Promise<{ kind: EventKind; at: number }[]>;
 }

@@ -9,7 +9,7 @@ export interface EventDoc {
   kind: 'ring' | 'motion'; at: number; camera: string; cameraId: string;
   status: 'recording' | 'ready' | 'failed' | 'missed'; tags: string[];
   snapshot?: string | null; clip?: string | null; durationS?: number; error?: string; endedAt?: number;
-  names?: string[]; description?: string | null;
+  names?: string[]; description?: string | null; source?: 'ring' | 'porch';
   bytes?: number; kept?: boolean; keptBy?: string; keptAt?: number;
 }
 export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean }

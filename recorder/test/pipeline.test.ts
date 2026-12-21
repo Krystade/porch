@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Store } from '../src/store.ts';
 import { Pusher, type SendFn } from '../src/push.ts';
+import { runFfmpeg } from '../src/ffmpeg.ts';
 import { Recorder, eventId } from '../src/pipeline.ts';
 import { FakeCamera } from '../src/fake.ts';
 
@@ -126,6 +127,44 @@ describe('pipeline', () => {
     await rec.idle();
     expect((await store.db.doc('members/alice/devices/phone').get()).exists).toBe(false);
     expect((await store.db.doc('members/bob/devices/phone').get()).exists).toBe(true);
+  });
+});
+
+describe("Ring's own clip (plan/trial active)", () => {
+  it('skips our stream, waits for Ring to finish saving, downloads and keeps its real length', async () => {
+    const src = (await import('node:path')).join(tmpdir(), 'porch-test-src.mp4');
+    await runFfmpeg(['-f', 'lavfi', '-i', 'testsrc=size=320x320:rate=10', '-t', '3', '-pix_fmt', 'yuv420p', src]);
+    let polls = 0, streamed = false;
+    const cam: any = {
+      id: 'c9', name: 'Front Door', onEvent: () => {}, snapshot: async () => null, health: async () => ({}),
+      record: async () => { streamed = true; },
+      cloudRecording: () => true,
+      cloudClip: async () => (++polls < 3 ? null : { url: 'https://ring/x.mp4', durationS: 63 }),
+    };
+    const fetched: string[] = [];
+    const rec = new Recorder(store, new Pusher(store, async () => ({ statusCode: 201 }), () => {}), {
+      tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, cloudPollMs: 20, describeAt: [1e9],
+      fetchFile: async (url, file) => { fetched.push(url); (await import('node:fs')).copyFileSync(src, file); },
+    });
+    rec.attach(cam);
+    await (rec as any).handle(cam, { kind: 'ring', at: Date.now() });
+    await rec.idle();
+    const e = (await events())[0];
+    expect(streamed).toBe(false);
+    expect(fetched).toEqual(['https://ring/x.mp4']);
+    expect(polls).toBe(3);
+    expect(e).toMatchObject({ status: 'ready', durationS: 63, source: 'ring' });
+    expect((await store.download(e.clip)).length).toBeGreaterThan(0);
+  });
+  it('a plan that ends mid-wait fails the event with a reason instead of waiting 10 min', async () => {
+    let plan = true;
+    const cam: any = { id: 'c8', name: 'Front Door', onEvent: () => {}, snapshot: async () => null, health: async () => ({}),
+      record: async () => {}, cloudRecording: () => plan, cloudClip: async () => { plan = false; return null; } };
+    const rec = new Recorder(store, new Pusher(store, async () => ({ statusCode: 201 }), () => {}),
+      { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, cloudPollMs: 10, describeAt: [1e9] });
+    await (rec as any).handle(cam, { kind: 'motion', at: Date.now() });
+    await rec.idle();
+    expect((await events())[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('plan has ended') });
   });
 });
 

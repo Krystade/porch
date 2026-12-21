@@ -8,6 +8,10 @@ import type { Pusher } from './push.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 
 export interface RecorderOptions {
+  /** How long to wait for the camera service's own clip, and how often to look (ms). */
+  cloudWaitMs?: number; cloudPollMs?: number;
+  /** Downloads a URL to a file (tests swap it). */
+  fetchFile?: (url: string, file: string) => Promise<void>;
   packageCheckMs?: number;
   /** Delays (ms after the visit started) at which to fetch the camera service's analysis. */
   describeAt?: number[]; clipSeconds?: number; tmpDir: string; appUrl?: string; log?: (m: string) => void; now?: () => number;
@@ -128,13 +132,33 @@ export class Recorder {
     this.log(`push ${kind} ${id}: ${n} device(s)`);
   }
 
+  /** Polls for the camera service's own clip of this visit and downloads it. Returns its length in seconds. */
+  private async waitCloud(cam: CameraSource, e: CameraEvent, kind: 'ring' | 'motion', file: string): Promise<number> {
+    const until = this.now() + (this.o.cloudWaitMs ?? 10 * 60_000);
+    for (;;) {
+      const c = await cam.cloudClip!(kind, e.at).catch(() => null);
+      if (c) {
+        await (this.o.fetchFile ?? downloadTo)(c.url, file);
+        return c.durationS;
+      }
+      if (!cam.cloudRecording!()) throw new Error("Ring's plan has ended, so Ring didn't record this one");
+      if (this.now() > until) throw new Error("Ring didn't save this one");
+      await new Promise((r) => setTimeout(r, this.o.cloudPollMs ?? 15_000));
+    }
+  }
+
   private async capture(cam: CameraSource, e: CameraEvent, a: Active) {
     const dir = join(this.o.tmpDir, a.id);
     mkdirSync(dir, { recursive: true });
     const raw = join(dir, 'raw.mp4'), clip = join(dir, 'clip.mp4'), frame = join(dir, 'frame.jpg');
     try {
-      // The stream starts first: every second it waits is a second of the visit lost. The snapshot runs beside it.
-      const rec = cam.record(raw, this.clipSeconds).then(() => null, (err: Error) => err);
+      // With Ring's plan/trial active, Ring records the whole visit with pre-roll: fetch that instead of streaming
+      // our own (no extra battery, no late start). Otherwise the stream starts first: every second it waits is lost.
+      const cloud = !!cam.cloudRecording?.() && !!cam.cloudClip;
+      let cloudDur: number | null = null;
+      const rec = cloud
+        ? this.waitCloud(cam, e, a.kind, raw).then((d) => { cloudDur = d; return null; }, (err: Error) => err)
+        : cam.record(raw, this.clipSeconds).then(() => null, (err: Error) => err);
       const snap = await cam.snapshot(e).catch(() => null);
       let snapshot: string | null = null, bytes = 0;
       if (snap && snap.length) bytes += snap.length;
@@ -148,7 +172,7 @@ export class Recorder {
         return;
       }
       await faststart(raw, clip);
-      const patch: Record<string, unknown> = { status: 'ready', durationS: this.clipSeconds, endedAt: this.now() };
+      const patch: Record<string, unknown> = { status: 'ready', durationS: cloudDur ?? this.clipSeconds, endedAt: this.now(), source: cloud ? 'ring' : 'porch' };
       patch.clip = await this.store.upload(`events/${a.id}/clip.mp4`, clip, 'video/mp4');
       bytes += statSync(clip).size;
       if (!snapshot) {   // battery doorbells often refuse a snapshot mid-stream: take one from the clip instead
@@ -169,3 +193,10 @@ export class Recorder {
 }
 
 export const clockOf = (t: number) => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+async function downloadTo(url: string, file: string) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`download ${r.status}`);
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+}

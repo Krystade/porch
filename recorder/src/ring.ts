@@ -24,6 +24,8 @@ export class RingCameraSource implements CameraSource {
   private lastPush: Record<string, number> = {};
   private listeners: ((e: CameraEvent) => void)[] = [];
   rest?: Rest;
+  /** Last seen value of Ring's had_subscription on a real (non live-view) event. */
+  plan = false;
   constructor(private cam: RingCamera) {}
   get id() { return String(this.cam.id); }
   get name() { return this.cam.name; }
@@ -60,6 +62,26 @@ export class RingCameraSource implements CameraSource {
       .sort((a, b) => Math.abs(Date.parse(a.start_time) - at) - Math.abs(Date.parse(b.start_time) - at))[0];
     if (!best || best.is_active) return null;
     return ringAnalysis(best.cv);
+  }
+  cloudRecording() { return this.plan; }
+  async refreshPlan() {
+    if (!this.rest) return;
+    const h = await this.rest.request<{ items?: any[] }>({ url: `https://api.ring.com/evm/v2/history/devices/${this.id}?limit=10` }).catch(() => null);
+    const last = (h?.items ?? []).find((e) => e.event_type !== 'on_demand');
+    if (last) this.plan = !!last.had_subscription;
+  }
+  async cloudClip(kind: 'ring' | 'motion', at: number) {
+    if (!this.rest) return null;
+    const h = await this.rest.request<{ items?: any[] }>({ url: `https://api.ring.com/evm/v2/history/devices/${this.id}?limit=20` });
+    const want = kind === 'ring' ? 'ding' : 'motion';
+    const e = (h.items ?? []).filter((x) => x.event_type === want && Math.abs(Date.parse(x.start_time) - at) < 90_000)
+      .sort((a, b) => Math.abs(Date.parse(a.start_time) - at) - Math.abs(Date.parse(b.start_time) - at))[0];
+    if (e) this.plan = !!e.had_subscription;
+    if (!e || e.is_active || e.recording_status !== 'ready') return null;
+    const media: any[] = e.visualizations?.cloud_media_visualization?.media ?? [];
+    const m = media.find((x) => /video|mp4/i.test(`${x.file_type} ${x.file_family}`)) ?? media[0];
+    if (!m?.url) return null;
+    return { url: m.url as string, durationS: Math.round((Date.parse(e.end_time) - Date.parse(e.start_time)) / 1000) };
   }
   async pastEvents(since: number) {
     if (!this.rest) return [];
@@ -100,6 +122,7 @@ export async function ringDoorbells(tokenFile: string, log: (m: string) => void 
   try {
     const cams = (await api.getCameras()).filter((c) => c.isDoorbot).map((c) => new RingCameraSource(c));
     cams.forEach((c) => { c.rest = api.restClient as unknown as Rest; });
+    await Promise.all(cams.map((c) => c.refreshPlan()));
     return { api, cams };
   } catch (e) {
     if (!/does not have any associated locations/.test((e as Error).message)) throw e;
@@ -120,6 +143,7 @@ export async function ringDoorbells(tokenFile: string, log: (m: string) => void 
     src.rest = rest;
     raw.push(cam); cams.push(src);
   }
+  await Promise.all(cams.map((c) => c.refreshPlan()));
   await (api as any).registerPushReceiver(raw, []).catch(() => {});
   pollHistory(rest, cams);
   pollActive(rest, cams);
@@ -134,6 +158,8 @@ export function pollHistory(rest: Rest, cams: RingCameraSource[], everyMs = 15_0
     for (const c of cams) {
       const h = await rest.request<{ items?: { event_id: string; event_type: string; start_time: string }[] }>(
         { url: `https://api.ring.com/evm/v2/history/devices/${c.id}?limit=10` }).catch(() => null);
+      const lastReal = (h?.items ?? []).find((e) => e.event_type !== 'on_demand') as any;
+      if (lastReal && 'had_subscription' in lastReal) c.plan = !!lastReal.had_subscription;
       for (const e of [...(h?.items ?? [])].reverse()) {
         if (seen.has(e.event_id)) continue;
         seen.add(e.event_id);
