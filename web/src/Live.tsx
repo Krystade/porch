@@ -79,7 +79,7 @@ export function Live({ ctl, status, eventId, autoStart, onSeeRing }: {
   const latest = useLatestPicture();
   const rang = useEventPicture(eventId ?? null);
   const pic = rang ?? latest;
-  const poster = useFileUrl(pic?.path);
+  const poster = useFileUrl(pic?.path).url;
   const ringAt = rang?.at ?? (eventId ? eventAt(eventId) : null);
   const [muted, setMuted] = useState(true);
   const [talking, setTalking] = useState(false);
