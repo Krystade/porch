@@ -40,8 +40,18 @@ export function pcIceServers(doc: { iceServers?: IceServer[]; expires?: number }
 /** Mints now and hourly when turn.json exists. Returns the latest status/ice contents for the PC's own peer connections. */
 export function scheduleTurn(db: Firestore, log: (m: string) => void, file = join(SECRETS, 'turn.json')) {
   let latest: { iceServers: IceServer[]; expires: number } | null = null;
-  if (!existsSync(file)) { log('live: no turn.json, STUN only'); return { current: () => latest, stop: () => {} }; }
-  const key = JSON.parse(readFileSync(file, 'utf8')) as { keyId: string; apiToken: string };
+  const none = { current: () => latest, stop: () => {} };
+  if (!existsSync(file)) { log('live: no turn.json, STUN only'); return none; }
+  // A bad file must not stop the recorder from starting: say so and carry on with STUN.
+  let key: { keyId: string; apiToken: string };
+  try {
+    key = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof key?.keyId !== 'string' || typeof key.apiToken !== 'string') throw new Error('needs keyId and apiToken');
+  } catch (e) {
+    // Not JSON.parse's message: it quotes the file, and the file holds the API token.
+    log(`live: turn.json unusable (${e instanceof SyntaxError ? 'not valid JSON' : (e as Error).message}), STUN only`);
+    return none;
+  }
   const tick = async () => {
     try {
       latest = await mintIce(key);

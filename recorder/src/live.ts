@@ -114,7 +114,8 @@ export function liveLogLine(id: string, d: LiveLog) {
 }
 
 /** Watches live/{id} for offers and answers them. Returns a stop function. */
-export function serveLive(db: Firestore, cams: LiveCamera[], log: (m: string) => void, opts: { turnFile?: string; retryMs?: number } = {}) {
+export function serveLive(db: Firestore, cams: LiveCamera[], log: (m: string) => void,
+  opts: { turnFile?: string; retryMs?: number; iceServers?: IceServer[] } = {}) {
   const hubs = new Map(cams.map((c) => [c.id, new Hub(c, log)]));
   const handled = new Set<string>();
   const turn = scheduleTurn(db, log, opts.turnFile);
@@ -134,7 +135,7 @@ export function serveLive(db: Firestore, cams: LiveCamera[], log: (m: string) =>
         if (age > STALE_OFFER_MS) { log(`live ${ch.doc.id} ignored: offer is ${Math.round(age / 1000)} s old`); ref.delete().catch(() => {}); continue; }
         const hub = hubs.get(d.cameraId ?? cams[0]?.id) ?? hubs.values().next().value;
         if (!hub) { ref.update({ state: 'error', error: 'no doorbell' }).catch(() => {}); continue; }
-        answer(ch.doc.id, ref, d.offer, hub, log, pcIceServers(turn.current())).catch((e) => {
+        answer(ch.doc.id, ref, d.offer, hub, log, opts.iceServers ?? pcIceServers(turn.current())).catch((e) => {
           log(`live ${ch.doc.id} failed: ${(e as Error).message}`);
           ref.update({ state: 'error', error: 'Could not reach the doorbell. Try again.' }).catch(() => {});
         });
