@@ -38,7 +38,7 @@ function Shell({ uid, member, tab, setTab }: { uid: string; member: { name: stri
   return (
     <>
       {tab === 'activity' && <Activity status={status} onLive={() => setTab('live')} />}
-      {tab === 'live' && <Live />}
+      {tab === 'live' && <Live cameraId={status?.cameras?.[0]?.id} cameraName={status?.cameras?.[0]?.name} />}
       {tab === 'settings' && <Settings uid={uid} member={member} status={status} />}
       <Tabbar tab={tab} setTab={setTab} />
     </>

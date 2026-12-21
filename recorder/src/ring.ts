@@ -4,6 +4,19 @@ import { dirname } from 'node:path';
 import { RingApi, RingCamera, PushNotificationAction } from 'ring-client-api';
 import type { CameraEvent, CameraSource } from './camera.ts';
 import { ffmpegPath } from './ffmpeg.ts';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+/** ring-client-api's own errors/debug (push receiver, subscriptions) go to the console by default, which the
+ * hidden task loses. Route them into our log. util.js isn't exported, so load it by path (same module instance). */
+async function routeRingLogs(log: (m: string) => void) {
+  const lib = dirname(createRequire(import.meta.url).resolve('ring-client-api'));
+  const util = await import(pathToFileURL(join(lib, 'util.js')).href);
+  const fmt = (m: unknown) => (m instanceof Error ? m.message : typeof m === 'string' ? m : JSON.stringify(m)).slice(0, 600);
+  util.useLogger({ logInfo: (m: unknown) => log(`ring: ${fmt(m)}`), logError: (m: unknown) => log(`ring error: ${fmt(m)}`) });
+  util.enableDebug();
+}
 
 type Rest = { request<T = any>(o: { url: string; method?: string; json?: unknown }): Promise<T> };
 
@@ -36,15 +49,17 @@ export class RingCameraSource implements CameraSource {
     catch { return null; }   // battery cameras refuse snapshots while streaming or too often; the clip still records
   }
   record(file: string, seconds: number) { return this.cam.recordToFile(file, seconds); }
+  liveCall() { return this.cam.startLiveCall() as any; }
   async health() {
     const d = this.cam.data as { kind?: string; health?: { latest_signal_strength?: number } };
-    return { model: this.cam.model, battery: this.cam.batteryLevel, wired: !this.cam.hasBattery,
+    return { ...(this.cam.model === 'Unknown Model' ? {} : { model: this.cam.model }), battery: this.cam.batteryLevel, wired: !this.cam.hasBattery,
       wifi: d.health?.latest_signal_strength ?? null };
   }
 }
 
 /** Reads the saved refresh token, keeps it current (Ring rotates it), returns every doorbell. */
-export async function ringDoorbells(tokenFile: string): Promise<{ api: RingApi; cams: RingCameraSource[] }> {
+export async function ringDoorbells(tokenFile: string, log: (m: string) => void = () => {}): Promise<{ api: RingApi; cams: RingCameraSource[] }> {
+  await routeRingLogs(log);
   if (!existsSync(tokenFile)) throw new Error(`no Ring token at ${tokenFile}: run npm -w recorder run ring-login`);
   const refreshToken = readFileSync(tokenFile, 'utf8').trim();
   const api = new RingApi({ refreshToken, ffmpegPath: ffmpegPath(), cameraStatusPollingSeconds: 120, avoidSnapshotBatteryDrain: true,

@@ -5,6 +5,7 @@ import { Store } from './store.ts';
 import { Pusher, vapidSender } from './push.ts';
 import { Recorder } from './pipeline.ts';
 import { ringDoorbells } from './ring.ts';
+import { serveLive } from './live.ts';
 import type { CameraSource } from './camera.ts';
 
 const log = (m: string) => { const line = `${new Date().toISOString()} ${m}`; console.log(line); try { appendFileSync(paths.log, line + '\n'); } catch {} };
@@ -26,7 +27,7 @@ async function main() {
   // A full scan reads every event doc, so it runs every 6 h, or sooner when new clips push the running total past the cap.
   const onSaved = (b: number) => { rolling += b; if (rolling > budget.maxBytes) enforce(); };
   const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved });
-  const { cams } = await ringDoorbells(paths.ringToken);
+  const { cams } = await ringDoorbells(paths.ringToken, log);
   if (!cams.length) throw new Error('no doorbells on this Ring account (is the Shared User invite accepted?)');
   cams.forEach((c) => { rec.attach(c); log(`watching ${c.name} (${c.id})`); });
 
@@ -37,6 +38,7 @@ async function main() {
   const startedAt = Date.now();
   await beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`));   // past this point nothing may throw: a retry would attach twice
   setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
+  serveLive(store.db, cams, log);
   await enforce();
   setInterval(enforce, 6 * 3600_000);
   const stop = async () => { log('stopping: finishing clips'); await rec.idle(); process.exit(0); };

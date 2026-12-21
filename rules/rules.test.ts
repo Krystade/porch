@@ -73,6 +73,27 @@ describe('firestore', () => {
   });
 });
 
+describe('live view signalling', () => {
+  const offer = { by: 'alice', offer: 'v=0', at: 5, state: 'offer' };
+  it('a member posts an offer, reads it back and ends it', async () => {
+    const db = as('alice').firestore();
+    await assertSucceeds(setDoc(doc(db, 'live/s1'), offer));
+    await assertSucceeds(getDoc(doc(db, 'live/s1')));
+    await assertSucceeds(setDoc(doc(db, 'live/s1'), { state: 'end' }, { merge: true }));
+  });
+  it('no offers as someone else, no forged answers, no reading others, strangers locked out', async () => {
+    await assertFails(setDoc(doc(as('alice').firestore(), 'live/s1'), { ...offer, by: 'bob' }));
+    await assertFails(setDoc(doc(as('alice').firestore(), 'live/s1'), { ...offer, state: 'answer' }));
+    await assertFails(setDoc(doc(as('alice').firestore(), 'live/s1'), { ...offer, extra: 1 }));
+    await assertFails(setDoc(doc(as('mallory').firestore(), 'live/s1'), { ...offer, by: 'mallory' }));
+    await assertSucceeds(setDoc(doc(as('alice').firestore(), 'live/s1'), offer));
+    await assertFails(setDoc(doc(as('alice').firestore(), 'live/s1'), { state: 'answer', answer: 'x' }, { merge: true }));
+    await assertFails(getDoc(doc(as('bob').firestore(), 'live/s1')));
+    await assertFails(setDoc(doc(as('bob').firestore(), 'live/s1'), { state: 'end' }, { merge: true }));
+    await assertFails(deleteDoc(doc(as('alice').firestore(), 'live/s1')));
+  });
+});
+
 describe('keeping clips', () => {
   it('a member keeps and unkeeps a clip, signed with their own uid', async () => {
     const db = as('alice').firestore();

@@ -30,6 +30,20 @@ service cloud.firestore {
         && (request.resource.data.kept == false || (request.resource.data.keptBy == request.auth.uid && request.resource.data.keptAt is int));
       allow create, delete: if false;
     }
+    // Live view signalling: a member posts a WebRTC offer; the PC (admin) answers. A member may only end their own.
+    match /live/{id} {
+      allow read: if member() && resource.data.by == request.auth.uid;
+      allow create: if member()
+        && request.resource.data.keys().hasOnly(['by', 'offer', 'at', 'state', 'cameraId'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.state == 'offer'
+        && request.resource.data.offer is string && request.resource.data.offer.size() < 20000
+        && request.resource.data.at is int;
+      allow update: if member() && resource.data.by == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state'])
+        && request.resource.data.state == 'end';
+      allow delete: if false;
+    }
     match /status/{id} { allow read: if member(); allow write: if false; }
   }
 }
