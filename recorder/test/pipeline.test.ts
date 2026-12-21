@@ -7,6 +7,7 @@ import { Pusher, type SendFn } from '../src/push.ts';
 import { runFfmpeg } from '../src/ffmpeg.ts';
 import { Recorder, eventId } from '../src/pipeline.ts';
 import { FakeCamera } from '../src/fake.ts';
+import { captureSnaps, snapId } from '../src/snaps.ts';
 
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('run through `npm run test:recorder` (needs the emulators)');
 const store = new Store({ projectId: 'demo-porch', bucket: 'demo-porch.appspot.com' });
@@ -293,5 +294,23 @@ describe('ids', () => {
   it('sort by time', () => {
     expect(eventId(Date.UTC(2026, 11, 20, 22, 12, 3, 7), 'cam')).toBe('20261220-221203007-cam');
     expect(eventId(1000, 'c') < eventId(2000, 'c')).toBe(true);
+  });
+});
+
+describe('snapshot capture', () => {
+  it('saves a still per camera, skips a camera that gives none, and drops stills older than 14 days', async () => {
+    const old = Date.now() - 15 * 86_400_000;
+    await store.upload(`snaps/${snapId('c1', old)}.jpg`, Buffer.from([1]), 'image/jpeg');
+    await store.db.doc(`snaps/${snapId('c1', old)}`).set({ at: old, cameraId: 'c1', path: `snaps/${snapId('c1', old)}.jpg` });
+    const ok: any = { id: 'c1', name: 'Front Door', snapshot: async () => Buffer.from([0xff, 0xd8, 1, 2]) };
+    const asleep: any = { id: 'c2', name: 'Back', snapshot: async () => { throw new Error('busy'); } };
+    const logs: string[] = [];
+    await captureSnaps(store, [ok, asleep], (m) => logs.push(m));
+    const docs = (await store.db.collection('snaps').get()).docs.map((d) => d.data());
+    expect(docs).toHaveLength(1);
+    expect(docs[0]).toMatchObject({ cameraId: 'c1', bytes: 4 });
+    expect((await store.download(docs[0].path)).length).toBe(4);
+    await expect(store.download(`snaps/${snapId('c1', old)}.jpg`)).rejects.toThrow();
+    expect(logs.join('\n')).toMatch(/Back: none/);
   });
 });

@@ -7,7 +7,7 @@ import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } f
 import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
 import { Search } from './Search';
-import { useMode } from './data';
+import { useMode, useDaySnaps, type Snap as SnapDoc } from './data';
 
 const kindName = (k: PorchEvent['kind']) => (k === 'ring' ? 'Ring' : 'Motion');
 const TAG_NAMES: Record<string, string> = { person: 'Person', package: 'Package', vehicle: 'Vehicle', animal: 'Animal' };
@@ -36,6 +36,8 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
   const cam = status?.cameras?.[0];
   const [searching, setSearching] = useState(false);
   const [mode] = useMode();
+  const snaps = useDaySnaps(day, nextDay(day));
+  const [still, setStill] = useState<SnapDoc | null>(null);
 
   // A push opened the app with ?e=<id>: jump to that event's day.
   useEffect(() => {
@@ -65,7 +67,7 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
             <button className="livebtn" onClick={onLive}><i />Live</button>
           </div>
         </div>
-        <Player e={cur} />
+        {still ? <Still s={still} onClose={() => setStill(null)} /> : <Player e={cur} />}
       </div>
       {!rec.online && (
         <div className="banner" role="alert">
@@ -82,18 +84,47 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
         <div className="lane">
           {events?.map((e) => (
             <button key={e.id} className={`tick ${e.kind} ${cur?.id === e.id ? 'sel' : ''}`} style={{ left: `${dayPct(e.at)}%` }}
-              aria-label={`${kindName(e.kind)} at ${clock(e.at)}`} onClick={() => setSel(e.id)} />
+              aria-label={`${kindName(e.kind)} at ${clock(e.at)}`} onClick={() => { setSel(e.id); setStill(null); }} />
           ))}
           {day === today && <i className="now" style={{ left: `${dayPct(now)}%` }} />}
         </div>
         <div className="hours"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>
       </div>
+      {snaps.length > 0 && (
+        <div className="snaps" data-testid="snaps">
+          <div className="snapslabel">Snapshots · hourly</div>
+          <div className="snaprow">
+            {snaps.map((s) => <SnapThumb key={s.id} s={s} sel={still?.id === s.id} onClick={() => { setStill(s); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
+          </div>
+        </div>
+      )}
       <div className="list">
         {events === null && <div className="empty">Loading…</div>}
         {events?.length === 0 && <div className="empty">{day === today ? 'Nobody has come by today.' : 'Nobody came by this day.'}</div>}
-        {events?.map((e) => <Row key={e.id} e={e} sel={cur?.id === e.id} onClick={() => { setSel(e.id); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
+        {events?.map((e) => <Row key={e.id} e={e} sel={cur?.id === e.id} onClick={() => { setSel(e.id); setStill(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
       </div>
       {cur && <p className="foot">{ago(cur.at, now)} · {cur.kept ? 'kept until someone un-keeps it' : 'oldest clips go first when space runs low'}</p>}
+    </div>
+  );
+}
+
+function SnapThumb({ s, sel, onClick }: { s: SnapDoc; sel: boolean; onClick: () => void }) {
+  const url = useFileUrl(s.path);
+  return (
+    <button className={`sthumb ${sel ? 'sel' : ''}`} onClick={onClick} aria-label={`Snapshot at ${clock(s.at)}`} data-testid="snap-thumb">
+      <span className="snap">{url ? <img src={url} alt="" /> : null}</span>
+      <span className="sclock">{clock(s.at).replace(':00', '').replace(' ', '')}</span>
+    </button>
+  );
+}
+
+function Still({ s, onClose }: { s: SnapDoc; onClose: () => void }) {
+  const url = useFileUrl(s.path);
+  return (
+    <div className="player" data-testid="still">
+      <span className="snap">{url ? <img src={url} alt="" /> : null}</span>
+      <span className="ptitle">Snapshot · {clock(s.at)}</span>
+      <button className="keep" onClick={onClose} aria-label="Back to the visit">Done</button>
     </div>
   );
 }

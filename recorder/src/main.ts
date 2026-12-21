@@ -7,6 +7,7 @@ import { type Mode, Recorder, eventId } from './pipeline.ts';
 import { ringDoorbells } from './ring.ts';
 import { serveLive } from './live.ts';
 import { scheduleSummary } from './summary.ts';
+import { scheduleSnaps } from './snaps.ts';
 import type { CameraSource } from './camera.ts';
 
 const log = (m: string) => { const line = `${new Date().toISOString()} ${m}`; console.log(line); try { appendFileSync(paths.log, line + '\n'); } catch {} };
@@ -44,6 +45,7 @@ async function main() {
   setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
   serveLive(store.db, cams, log);
   scheduleSummary(store, pusher, cfg.appUrl ?? '', log);
+  scheduleSnaps(store, cams, log);
   // Visits from the last day that never got Ring's analysis (recorder restarted before it arrived).
   const recent = await store.eventsBetween(startedAt - 86_400_000, startedAt).catch(() => []);
   for (const e of recent) {

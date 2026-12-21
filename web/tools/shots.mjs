@@ -34,6 +34,9 @@ try {
   await page.getByTestId('event-row').first().click();
   await page.waitForTimeout(1200);
   await shot('activity-yesterday-failed');
+  await page.getByRole('button', { name: 'Snapshot at 2:00 PM' }).click();
+  await page.waitForTimeout(800);
+  await shot('snapshots');
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.waitForTimeout(800);
   await shot('settings');

@@ -154,3 +154,15 @@ test('mode: picking Home in Settings shows on the Activity header and survives a
   await page.getByRole('button', { name: 'Activity' }).click();
   await expect(page.getByTestId('recorder-state')).not.toContainText('Home');
 });
+
+test('snapshots: hourly stills under the day lane; tapping one shows it, tapping a visit goes back', async ({ page }) => {
+  await login(page);
+  await page.locator('.daynav button').first().click();
+  await expect(page.getByTestId('snap-thumb')).toHaveCount(13);
+  await page.getByRole('button', { name: 'Snapshot at 12:00 PM' }).click();
+  await expect(page.getByTestId('still')).toContainText('Snapshot · 12:00 PM');
+  await expect(page.getByTestId('still').locator('img')).toBeVisible();
+  await page.getByTestId('event-row').first().click();
+  await expect(page.getByTestId('still')).toHaveCount(0);
+  await expect(page.getByTestId('player')).toBeVisible();
+});

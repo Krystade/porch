@@ -63,3 +63,15 @@ export function useMode(): [Mode | null, (m: Mode) => Promise<void>] {
   const set = (mode: Mode) => setDoc(doc(db, 'status', 'mode'), { mode, by: auth.currentUser!.uid, at: Date.now() });
   return [m, set];
 }
+
+export interface Snap { id: string; at: number; path: string; camera?: string }
+/** Hourly stills for one day, oldest first. */
+export function useDaySnaps(start: number, end: number) {
+  const [snaps, setSnaps] = useState<Snap[]>([]);
+  useEffect(() => {
+    setSnaps([]);
+    const q = query(collection(db, 'snaps'), where('at', '>=', start), where('at', '<', end), orderBy('at', 'asc'));
+    return onSnapshot(q, (s) => setSnaps(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Snap, 'id'>) }))), () => setSnaps([]));
+  }, [start, end]);
+  return snaps;
+}

@@ -27,7 +27,7 @@ export class Store {
     }, name);
     this.db = getFirestore(this.app);
   }
-  private bucket() { return getStorage(this.app).bucket(); }
+  bucket() { return getStorage(this.app).bucket(); }
 
   createEvent(id: string, e: EventDoc) { return this.db.doc(`events/${id}`).set(e); }
   updateEvent(id: string, patch: Partial<EventDoc> | Record<string, unknown>) { return this.db.doc(`events/${id}`).update(patch); }

@@ -148,3 +148,18 @@ describe('household mode', () => {
     await assertSucceeds(getDoc(doc(as('bob').firestore(), 'status/mode')));
   });
 });
+
+describe('snapshots', () => {
+  it('members read stills (doc and file); nobody writes them; strangers read nothing', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'snaps/s1'), { at: 1, path: 'snaps/s1.jpg' });
+      await uploadBytes(ref(ctx.storage(), 'snaps/s1.jpg'), new Uint8Array([1]));
+    });
+    await assertSucceeds(getDoc(doc(as('alice').firestore(), 'snaps/s1')));
+    await assertSucceeds(getBytes(ref(as('alice').storage(), 'snaps/s1.jpg')));
+    await assertFails(setDoc(doc(as('alice').firestore(), 'snaps/s2'), { at: 2 }));
+    await assertFails(uploadBytes(ref(as('alice').storage(), 'snaps/s2.jpg'), new Uint8Array([1])));
+    await assertFails(getDoc(doc(as('mallory').firestore(), 'snaps/s1')));
+    await assertFails(getBytes(ref(as('mallory').storage(), 'snaps/s1.jpg')));
+  });
+});

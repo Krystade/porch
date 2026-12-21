@@ -47,6 +47,7 @@ service cloud.firestore {
         && request.resource.data.state == 'end';
       allow delete: if false;
     }
+    match /snaps/{id} { allow read: if member(); allow write: if false; }
     match /status/{id} {
       allow read: if member();
       // The household mode is the one status members set: home / away / disarmed.
