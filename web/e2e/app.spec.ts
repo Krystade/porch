@@ -179,7 +179,12 @@ test('snapshots: hourly stills under the day lane; tapping one shows it, tapping
   await login(page);
   await page.locator('.daynav button').first().click();
   await expect(page.getByTestId('snap-thumb')).toHaveCount(13);
-  await page.getByRole('button', { name: 'Snapshot at 12:00 PM' }).click();
+  // The alerts card pushes the stills under the tab bar, and the sticky player covers the top half of this Safari-tab
+  // viewport, so Playwright's own scroll-into-view lands them under one or the other. Scroll as a thumb would: just
+  // enough to lift the row above the tab bar.
+  const noon = page.getByRole('button', { name: 'Snapshot at 12:00 PM' });
+  await noon.evaluate((el) => scrollBy(0, el.getBoundingClientRect().bottom - document.querySelector('.tabbar')!.getBoundingClientRect().top + 8));
+  await noon.click();
   await expect(page.getByTestId('still')).toContainText('Snapshot · 12:00 PM');
   await expect(page.getByTestId('still').locator('img')).toBeVisible();
   await page.getByTestId('event-row').first().click();
@@ -226,7 +231,8 @@ test('a ring alert dials once: after Stop, Activity and back to Live does not ca
   await expect(page.getByTestId('event-row').first()).toBeVisible();
   await page.goto('./?e=x&live=1');
   await expect(page.getByTestId('live-frame')).toContainText('Connecting to');
-  expect(await page.evaluate(() => (window as unknown as { __pcs: number }).__pcs)).toBe(1);
+  // The peer connection is made once the relay settings are read (up to 2 s), so wait for it rather than snapshot.
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __pcs: number }).__pcs)).toBe(1);
   await page.getByTestId('live-stop').click();
   await expect(page.getByTestId('live-start')).toBeVisible();
   await page.getByRole('button', { name: 'Activity', exact: true }).click();
@@ -322,14 +328,20 @@ test('search with no signal labels the saved results instead of claiming they ar
 });
 
 test('in a Safari tab, a one-time sheet explains Add to Home Screen', async ({ page }) => {
-  await login(page, 'porch-test-1', { sheet: true });
+  // It shows before the code screen on purpose: the Home Screen app has its own storage, so the code is typed there.
+  await page.goto('./');
   const sheet = page.getByTestId('install-sheet');
   await expect(sheet).toContainText('Add to Home Screen');
   await expect(sheet).toContainText('Open as Web App');
+  await expect(sheet).toContainText('type the household code there');
   await sheet.getByRole('button', { name: 'Got it' }).click();
   await expect(sheet).toHaveCount(0);
+  await page.getByLabel('Household code').fill('porch-test-1');
+  await page.getByRole('button', { name: 'Open Porch' }).click();
+  await expect(page.getByTestId('event-row').first()).toBeVisible();
   await page.reload();
   await expect(page.getByTestId('event-row').first()).toBeVisible();
+  await expect(page.getByTestId('install-sheet')).toHaveCount(0);
   await expect(page.getByTestId('install-sheet')).toHaveCount(0);
   // With the sheet gone, Activity still says why there are no alerts, and can be put away.
   const card = page.getByTestId('alerts-card');

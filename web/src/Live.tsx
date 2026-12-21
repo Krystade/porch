@@ -25,12 +25,14 @@ export function useLiveController() {
     writeLog: (id, log) => setDoc(id ? doc(db, 'livelog', id) : doc(collection(db, 'livelog')), { by: auth.currentUser!.uid, ...log }),
     standalone: standalone(),
   }, STILL_MS), []);
+  const bye = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
+    clearTimeout(bye.current);   // React StrictMode remounts at once: that is not a sign-out, keep the call
     const vis = () => ctl.visibility(document.visibilityState === 'hidden');
     const hide = () => ctl.pause('pagehide');
     document.addEventListener('visibilitychange', vis);
     addEventListener('pagehide', hide);
-    return () => { ctl.visibility(false); document.removeEventListener('visibilitychange', vis); removeEventListener('pagehide', hide); ctl.stop('signout'); };
+    return () => { ctl.visibility(false); document.removeEventListener('visibilitychange', vis); removeEventListener('pagehide', hide); bye.current = setTimeout(() => ctl.stop('signout'), 0); };
   }, [ctl]);
   return ctl;
 }
@@ -107,7 +109,8 @@ export function Live({ ctl, status, loaded = true, eventId, autoStart, onSeeRing
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.srcObject !== stream) { v.srcObject = stream; if (stream) v.play().catch(() => {}); }
+    // A stream the video element refuses (only seen with stand-ins in tests) must not take the whole app down.
+    if (v.srcObject !== stream) { try { v.srcObject = stream; } catch { return; } if (stream) v.play().catch(() => {}); }
     if (!stream) return;
     let off = false;
     const got = () => { if (!off && v.videoWidth > 0) ctl.frame(); };
