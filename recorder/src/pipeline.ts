@@ -161,7 +161,8 @@ export class Recorder {
     if (kind === 'motion' && this.now() - last < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push motion ${id}: merged with the alert ${Math.round((this.now() - last) / 1000)} s ago`); return; }
     if (kind === 'motion' && person) this.pushPerson(id, camera, at, null);
     const title = kind === 'ring' ? 'Someone rang' : 'Motion at the door';
-    const n = await this.pusher.notify({ kind, title, body: `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` })
+    // A ring alert opens Live, already connecting, so you can answer with Talk.
+    const n = await this.pusher.notify({ kind, title, body: `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}${kind === 'ring' ? '&live=1' : ''}` })
       .catch((err) => { this.log(`push failed: ${(err as Error).message}`); return 0; });
     this.log(`push ${kind} ${id}: ${n} device(s)`);
   }

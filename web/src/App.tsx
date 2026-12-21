@@ -12,7 +12,13 @@ import { Tabbar, type Tab } from './Tabbar';
 export function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [member, setMember] = useState<{ name: string; email: string } | null | undefined>(undefined);
-  const [tab, setTab] = useState<Tab>('activity');
+  // A ring alert opens ?live=1: go straight to Live and start watching (then drop the flag so a reload doesn't redial).
+  const [autoLive] = useState(() => new URLSearchParams(location.search).has('live'));
+  const [tab, setTab] = useState<Tab>(autoLive ? 'live' : 'activity');
+  useEffect(() => {
+    if (!autoLive) return;
+    const u = new URL(location.href); u.searchParams.delete('live'); history.replaceState(null, '', u);
+  }, [autoLive]);
 
   useEffect(() => onAuthStateChanged(auth, setUser), []);
   useEffect(() => {
@@ -30,15 +36,15 @@ export function App() {
       <button className="btn" onClick={() => signOut(auth)}>Sign out</button>
     </div>
   );
-  return <Shell uid={user.uid} member={member} tab={tab} setTab={setTab} />;
+  return <Shell uid={user.uid} member={member} tab={tab} setTab={setTab} autoLive={autoLive} />;
 }
 
-function Shell({ uid, member, tab, setTab }: { uid: string; member: { name: string; email: string }; tab: Tab; setTab: (t: Tab) => void }) {
+function Shell({ uid, member, tab, setTab, autoLive }: { uid: string; member: { name: string; email: string }; tab: Tab; setTab: (t: Tab) => void; autoLive: boolean }) {
   const status = useRecorderStatus();
   return (
     <>
       {tab === 'activity' && <Activity status={status} onLive={() => setTab('live')} />}
-      {tab === 'live' && <Live cameraId={status?.cameras?.[0]?.id} cameraName={status?.cameras?.[0]?.name} />}
+      {tab === 'live' && <Live cameraId={status?.cameras?.[0]?.id} cameraName={status?.cameras?.[0]?.name} autoStart={autoLive} />}
       {tab === 'settings' && <Settings uid={uid} member={member} status={status} />}
       <Tabbar tab={tab} setTab={setTab} />
     </>

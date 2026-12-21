@@ -9,3 +9,4 @@ playwright-report/
 docs/mockups/**/src/*-*.html
 TODO.md
 *.tsbuildinfo
+recorder/.models/

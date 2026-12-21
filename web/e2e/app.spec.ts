@@ -173,3 +173,15 @@ test('an unusual visit is labelled in the list', async ({ page }) => {
   await expect(page.getByTestId('event-row').first()).toContainText('Unusual');
   await expect(page.getByTestId('event-row').nth(1)).not.toContainText('Unusual');
 });
+
+test('a ring alert (?live=1) opens Live already connecting, and drops the flag so a reload does not redial', async ({ page }) => {
+  await login(page);
+  await expect(page.getByTestId('event-row').first()).toBeVisible();
+  await page.goto('./?e=x&live=1');
+  await expect(page.getByTestId('live-frame')).toContainText('Connecting to');
+  await expect(page).not.toHaveURL(/live=1/);
+  await page.getByTestId('live-stop').click();
+  await page.reload();
+  await expect(page.getByTestId('event-row').first()).toBeVisible();
+  await expect(page.getByTestId('live-frame')).toHaveCount(0);
+});

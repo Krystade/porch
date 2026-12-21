@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { addDoc, collection, doc, onSnapshot, updateDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import { afterPress } from './talk';
 
 type Phase = { s: 'idle' } | { s: 'connecting' } | { s: 'live' } | { s: 'ended'; why: string } | { s: 'error'; why: string };
 
@@ -8,7 +9,7 @@ const STUN = [{ urls: 'stun:stun.l.google.com:19302' }];
 const STILL_MS = Number(new URLSearchParams(location.search).get('still') ?? 5 * 60_000);
 
 /** Live view through the home PC: we send a WebRTC offer via Firestore, the PC answers and forwards Ring's stream. */
-export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?: string }) {
+export function Live({ cameraId, cameraName, autoStart }: { cameraId?: string; cameraName?: string; autoStart?: boolean }) {
   const [phase, setPhase] = useState<Phase>({ s: 'idle' });
   const [muted, setMuted] = useState(true);
   const [talking, setTalking] = useState(false);
@@ -21,9 +22,14 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
   const keepRef = useRef<() => void>(() => {});
 
   useEffect(() => () => stopRef.current(), []);
+  const started = useRef(false);
+  useEffect(() => { if (autoStart && !started.current) { started.current = true; start(); } }, [autoStart]);
+  const press = useRef<{ at: number; was: boolean } | null>(null);
+  const [holding, setHolding] = useState(false);
 
   async function start() {
     stopRef.current();
+    if (typeof RTCPeerConnection === 'undefined') { setPhase({ s: 'error', why: "This browser can't do live view." }); return; }
     setPhase({ s: 'connecting' });
     const pc = new RTCPeerConnection({ iceServers: STUN });
     pc.addTransceiver('video', { direction: 'recvonly' });
@@ -83,18 +89,21 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
     }
   }
 
-  async function toggleTalk() {
+  const want = useRef(false);   // a release can land while the mic is still opening
+  async function talkOff() {
+    want.current = false;
+    await audioTx.current?.sender.replaceTrack(null).catch(() => {});
+    setTalking(false);
+  }
+  // The mic stays open between talks for the rest of this live view (no re-prompt, no delay); it closes when live ends.
+  async function talkOn() {
     setTalkErr(null);
     const tx = audioTx.current;
     if (!tx) return;
-    if (talking) {
-      await tx.sender.replaceTrack(null);
-      mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null;
-      setTalking(false);
-      return;
-    }
+    want.current = true;
     try {
-      mic.current = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      mic.current ??= await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      if (!want.current || audioTx.current !== tx) return;
       await tx.sender.replaceTrack(mic.current.getAudioTracks()[0]);
       setMuted(false);   // you'll want to hear the reply
       setTalking(true);
@@ -128,8 +137,13 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
         )}
       </div>
       {phase.s === 'live' && (
-        <button className={`btn talk ${talking ? 'on' : ''}`} onClick={toggleTalk} data-testid="live-talk" aria-pressed={talking}>
-          {talking ? 'Talking — tap to stop' : 'Talk'}
+        <button className={`btn talk ${talking ? 'on' : ''}`} data-testid="live-talk" aria-pressed={talking}
+          onPointerDown={(e) => { e.preventDefault(); press.current = { at: Date.now(), was: talking }; setHolding(true); if (!talking) talkOn(); }}
+          onPointerUp={() => { const p = press.current; press.current = null; setHolding(false); if (p && afterPress(p.was, Date.now() - p.at) === 'off') talkOff(); }}
+          onPointerCancel={() => { press.current = null; setHolding(false); talkOff(); }}
+          onContextMenu={(e) => e.preventDefault()}>
+          {talking ? (holding ? 'Talking — let go to stop' : 'Talking — tap to stop') : 'Talk'}
+          {!talking && <span className="talkhint">tap, or hold like a walkie-talkie</span>}
         </button>
       )}
       {talkErr && <p className="note err" role="status">{talkErr}</p>}
