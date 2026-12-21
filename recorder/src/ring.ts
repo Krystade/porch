@@ -63,9 +63,16 @@ export class RingCameraSource implements CameraSource {
   }
   liveCall() { return this.cam.startLiveCall() as any; }
   async health() {
-    const d = this.cam.data as { kind?: string; health?: { latest_signal_strength?: number } };
-    return { ...(this.cam.model === 'Unknown Model' ? {} : { model: this.cam.model }), battery: this.cam.batteryLevel, wired: !this.cam.hasBattery,
-      wifi: d.health?.latest_signal_strength ?? null };
+    const base = this.cam.model === 'Unknown Model' ? {} : { model: this.cam.model };
+    if (this.rest) {
+      // Fresh numbers every heartbeat from the same device list ring.com uses (works for shared users too).
+      const { devices } = await this.rest.request<{ devices: any[] }>({ url: 'https://api.ring.com/device_info/v3/devices' });
+      const h = devices.find((x) => String(x.id) === this.id)?.health;
+      if (h) return { ...base, battery: h.battery_present ? h.battery_percentage ?? null : null,
+        wired: !h.battery_present || !!h.ac_power || !!h.ext_power_state, wifi: h.rssi ?? null };
+    }
+    const d = this.cam.data as { health?: { latest_signal_strength?: number } };
+    return { ...base, battery: this.cam.batteryLevel, wired: !this.cam.hasBattery, wifi: d.health?.latest_signal_strength ?? null };
   }
 }
 

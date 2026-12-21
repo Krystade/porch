@@ -43,7 +43,7 @@ export function Settings({ uid, status }: { uid: string; member: { name: string;
         <Line k="Last check-in" v={status ? ago(status.at, now) : 'never'} />
         {cam?.model && <Line k="Doorbell" v={cam.model} />}
         {cam && <Line k="Power" v={cam.wired ? 'Wired' : cam.battery != null ? `Battery ${cam.battery}%` : 'Unknown'} />}
-        {cam?.wifi != null && <Line k="Wi-Fi signal" v={`${cam.wifi} dBm`} />}
+        {cam?.wifi != null && <Line k="Wi-Fi signal" v={`${cam.wifi >= -60 ? "Good" : cam.wifi >= -70 ? "OK" : "Weak"} · ${cam.wifi} dBm`} />}
       </div>
       {st && (<>
         <div className="glabel">Clip storage</div>
