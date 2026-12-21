@@ -43,7 +43,7 @@ input { font:inherit; }
 .livebtn { margin-left:auto; background:var(--live); color:#fff; font-weight:700; font-size:13px; border-radius:18px; padding:6px 12px; display:flex; gap:6px; align-items:center; }
 .livebtn i { width:7px; height:7px; border-radius:50%; background:#fff; display:inline-block; }
 .player { position:relative; background:#000; }
-.player video { display:block; width:100%; aspect-ratio:16/9; background:#000; }
+.player video { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; object-position:50% 60%; background:#000; }
 .player .empty-snap { display:flex; align-items:center; justify-content:center; color:var(--ter); font-size:14px; }
 .ptitle { position:absolute; left:12px; top:10px; font-size:12px; font-weight:600; background:rgba(0,0,0,.55); padding:3px 8px; border-radius:6px; display:flex; gap:6px; align-items:center; pointer-events:none; }
 .recbadge { position:absolute; left:10px; bottom:10px; background:rgba(0,0,0,.65); color:#fff; font-size:12px; font-weight:600; padding:4px 9px; border-radius:6px; display:flex; gap:6px; align-items:center; }
@@ -125,3 +125,6 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .btn.talk.on { background:var(--live); }
 .note.err { color:var(--live); }
 .pdesc { padding:8px 16px 0; font-size:14px; color:var(--sec); }
+/* Ring video is square: the player is 4:3, trimming a little top and bottom (the floor, where packages sit, stays). */
+.player .snap { aspect-ratio:4/3; }
+.player .snap img { object-position:50% 60%; }
