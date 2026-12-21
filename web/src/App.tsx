@@ -1,15 +1,16 @@
-import { useEffect, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { doc, onSnapshot, type FirestoreError } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { Login, Logo } from './Login';
 import { Activity } from './Activity';
 import { Live } from './Live';
 import { Settings } from './Settings';
-import { reconnect, useRecorderStatus } from './data';
+import { reconnect, signOutHere, useRecorderStatus } from './data';
 import { Tabbar, type Tab } from './Tabbar';
 import { memberGate, type Gate } from './states';
 import { pushSupport, syncPush, type Synced } from './push';
+import { alertsWriter } from './pushsync';
 import { InstallSheet, installSheetSeen, markInstallSheetSeen } from './Install';
 import { OPEN_MSG } from './swclick';
 
@@ -56,7 +57,7 @@ export function App() {
     <div className="center-card">
       <h1>Not in the household</h1>
       <p>Porch doesn't know this sign-in. Sign out and enter the household code again.</p>
-      <button className="btn" onClick={() => signOut(auth)}>Sign out</button>
+      <button className="btn" onClick={() => { void signOutHere(); }}>Sign out</button>
     </div>
   );
   return <><Shell uid={user.uid} member={gate.member} tab={tab} setTab={setTab} autoLive={autoLive} onHowToInstall={() => setSheet(true)} />{install}</>;
@@ -86,13 +87,15 @@ function Shell({ uid, member, tab, setTab, autoLive, onHowToInstall }: { uid: st
   const status = useRecorderStatus();
   const s = status.data;
   // Re-sync this phone's push subscription on every open (re-subscribe if dropped, store a rotated endpoint).
+  // Taps (savePrefs) and re-syncs both set it; a re-sync that overlapped a tap is dropped, so a tap always wins.
   const [alerts, setAlerts] = useState<Synced | null>(null);
-  useEffect(() => { syncPush(uid).then(setAlerts).catch(() => setAlerts(null)); }, [uid]);
+  const push = useMemo(() => alertsWriter<Synced>(setAlerts), []);
+  useEffect(() => { push.sync(syncPush(uid)).catch(() => {}); }, [uid, push]);
   return (
     <>
-      {tab === 'activity' && <Activity status={status} onLive={() => setTab('live')} uid={uid} alerts={alerts} setAlerts={setAlerts} onHowToInstall={onHowToInstall} />}
+      {tab === 'activity' && <Activity status={status} onLive={() => setTab('live')} uid={uid} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
       {tab === 'live' && <Live cameraId={s?.cameras?.[0]?.id} cameraName={s?.cameras?.[0]?.name} autoStart={autoLive} />}
-      {tab === 'settings' && <Settings uid={uid} member={member} status={status} alerts={alerts} setAlerts={setAlerts} onHowToInstall={onHowToInstall} />}
+      {tab === 'settings' && <Settings uid={uid} member={member} status={status} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
       <Tabbar tab={tab} setTab={setTab} />
     </>
   );

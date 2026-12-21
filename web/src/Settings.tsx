@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
-import { signOut } from 'firebase/auth';
-import { auth } from './firebase';
 import { countPhones, savePrefs, sendTestAlert, syncPush, NO_PREFS, type Prefs, type Synced } from './push';
+import { justTurnedOn, type AlertsWriter } from './pushsync';
+import { testAlertMessage, type TestOutcome } from './testalert';
 import { recorderState } from './Activity';
-import { useNow, useStorageStatus, fmtBytes, useMode, MODES, type Live } from './data';
+import { useNow, useStorageStatus, fmtBytes, useMode, MODES, signOutHere, type Live } from './data';
 import { ago } from './time';
 import { phonesLabel } from './states';
 import type { RecorderStatus } from './types';
 
-export function Settings({ uid, status: st, alerts, setAlerts, onHowToInstall }: {
+export function Settings({ uid, status: st, alerts, push, onHowToInstall }: {
   uid: string; member: { name: string; email: string }; status: Live<RecorderStatus>;
-  alerts: Synced | null; setAlerts: (s: Synced) => void; onHowToInstall: () => void;
+  alerts: Synced | null; push: AlertsWriter<Synced>; onHowToInstall: () => void;
 }) {
   const now = useNow();
   const status = st.data;
@@ -19,14 +19,14 @@ export function Settings({ uid, status: st, alerts, setAlerts, onHowToInstall }:
   const [busy, setBusy] = useState(false);
   const [loadErr, setLoadErr] = useState(false);
   const [phones, setPhones] = useState<number | null>(null);
-  const [test, setTest] = useState<{ s: 'sending' | 'sent' | 'no-answer' | 'error'; why?: string } | null>(null);
+  const [test, setTest] = useState<{ s: 'sending' } | TestOutcome | { s: 'error'; why?: string } | null>(null);
   const support = alerts?.state === 'install' ? 'home-screen' : alerts?.state === 'unsupported' ? 'unsupported' : 'ok';
   const prefs: Prefs | null = alerts && alerts.state !== 'unknown' ? alerts.prefs : null;
   const on = alerts?.state === 'on' && !!alerts.deviceId;
 
   const reload = () => {
     setLoadErr(false);
-    syncPush(uid).then((s) => { setAlerts(s); setLoadErr(s.state === 'unknown'); }).catch(() => setLoadErr(true));
+    push.sync(syncPush(uid)).then((s) => setLoadErr(s.state === 'unknown')).catch(() => setLoadErr(true));
   };
   useEffect(() => { if (alerts?.state === 'unknown') setLoadErr(true); }, [alerts?.state]);
   useEffect(() => { countPhones(uid).then(setPhones).catch(() => setPhones(null)); }, [uid, alerts?.state, alerts?.deviceId]);
@@ -35,13 +35,17 @@ export function Settings({ uid, status: st, alerts, setAlerts, onHowToInstall }:
     if (!prefs || busy) return;
     const next = { ...prefs, [k]: !prefs[k] };
     setBusy(true); setErr(null);
-    try { setAlerts(await savePrefs(uid, next)); } catch (e) { setErr((e as Error).message); }
+    const before = alerts;
+    try {
+      const s = await push.tap(savePrefs(uid, next));
+      if (justTurnedOn(before, s)) sendTest(s.deviceId);   // first alert right away, result shown under the button
+    } catch (e) { setErr((e as Error).message); }
     finally { setBusy(false); }
   }
-  async function sendTest() {
-    if (!alerts?.deviceId) return;
+  async function sendTest(id = alerts?.deviceId) {
+    if (!id) return;
     setTest({ s: 'sending' });
-    try { setTest({ s: await sendTestAlert(uid, alerts.deviceId) }); }
+    try { setTest(await sendTestAlert(uid, id)); }
     catch (e) { setTest({ s: 'error', why: (e as { code?: string }).code }); }
   }
   const rec = recorderState(status, now);
@@ -76,14 +80,12 @@ export function Settings({ uid, status: st, alerts, setAlerts, onHowToInstall }:
         <Switch label="Packages" sub="Delivered, and still out there 2 h later" on={p.packages} disabled={off} onClick={() => toggle('packages')} />
         <Switch label="Daily summary" sub="Today at the door, at 9 PM" on={p.summary} disabled={off} onClick={() => toggle('summary')} />
         {err && <div className="note err" role="status">{err}</div>}
-        <button className="row-btn tint" onClick={sendTest} disabled={!on || test?.s === 'sending'} data-testid="test-alert">
+        <button className="row-btn tint" onClick={() => sendTest()} disabled={!on || test?.s === 'sending'} data-testid="test-alert">
           {test?.s === 'sending' ? 'Sending test alert…' : 'Send test alert'}
         </button>
         {test && test.s !== 'sending' && (
-          <div className={`note ${test.s === 'sent' ? '' : 'err'}`} role="status" data-testid="test-result">
-            {test.s === 'sent' ? 'Sent to this phone. It should show up in a few seconds.'
-              : test.s === 'no-answer' ? "The home PC didn't pick it up. Check that the recorder is on."
-              : `Couldn't send the test${test.why ? ` (${test.why})` : ''}. Try again.`}
+          <div className={`note ${test.s === 'sent' || test.s === 'taken' ? '' : 'err'}`} role="status" data-testid="test-result">
+            {testAlertMessage(test)}
           </div>
         )}
       </div>
@@ -108,7 +110,7 @@ export function Settings({ uid, status: st, alerts, setAlerts, onHowToInstall }:
       <div className="glabel">Account</div>
       <div className="group">
         <Line k="Signed in" v="Household code" />
-        <button className="row-btn danger" onClick={() => signOut(auth)}>Sign out</button>
+        <button className="row-btn danger" onClick={() => { void signOutHere(); }}>Sign out</button>
       </div>
     </div>
   );

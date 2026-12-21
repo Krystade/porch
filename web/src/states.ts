@@ -17,17 +17,28 @@ export function loginMessage(code: string | undefined, online = true): string {
   return `Couldn't sign in${code ? ` (${code.replace(/^auth\//, '')})` : ''}. Try again.`;
 }
 
-/** Firestore/Storage error codes that mean "no connection" rather than a real refusal. */
-export const isNetworkCode = (code?: string) =>
-  !code || code === 'unavailable' || code === 'deadline-exceeded' || code === 'storage/retry-limit-exceeded' || code === 'storage/unknown' || code === 'failed-precondition';
-
-/** Activity / Search list state. An error or a cache-only empty answer is never shown as "nobody came". */
+/** Activity / Search list state. An error or a cache-only empty answer is never shown as "nobody came".
+ * `offline` is the graced check (useOffline): Firestore first answers from the phone's copy even when online (a day
+ * loaded once before reads as empty for a moment), so an empty cached answer is still loading until that says offline. */
 export type ListState = 'loading' | 'error' | 'offline-empty' | 'empty' | 'list';
-export function listState(items: unknown[] | null, error: string | null, fromCache: boolean): ListState {
+export function listState(items: unknown[] | null, error: string | null, fromCache: boolean, offline: boolean): ListState {
   if (error && !items) return 'error';
   if (!items) return 'loading';
   if (items.length) return 'list';
-  return fromCache ? 'offline-empty' : 'empty';
+  if (fromCache) return offline ? 'offline-empty' : 'loading';
+  return 'empty';
+}
+
+/** The alerts card on Activity. Off or dropped: shown until this phone is subscribed. In a Safari tab, or with
+ * notifications refused, there is nothing to tap here, so it can be put away ("Not now") for 30 days or until that changes. */
+export type CardKind = 'install' | 'denied' | 'off' | 'gone';
+export interface CardHidden { state: string; at: number }
+export const CARD_SNOOZE_MS = 30 * 86_400_000;
+export function alertsCard(a: { state: string; optOut?: boolean } | null, hidden: CardHidden | null, now: number): CardKind | null {
+  if (!a || a.optOut) return null;
+  if (a.state === 'off' || a.state === 'gone') return a.state;
+  if (a.state === 'install' || a.state === 'denied') return hidden?.state === a.state && now - hidden.at < CARD_SNOOZE_MS ? null : a.state;
+  return null;
 }
 
 /** After the clock moves from `prevToday` to `today`, a view sitting on today follows it to the new day. */

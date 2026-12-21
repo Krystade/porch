@@ -6,6 +6,7 @@ import { useDayEvents, useFileUrl, useNow, useStorageStatus, fmtBytes, useOfflin
 import { followToday, listState, type ListState } from './states';
 import { AlertsCard } from './AlertsCard';
 import type { Synced } from './push';
+import type { AlertsWriter } from './pushsync';
 import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } from './time';
 import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
@@ -31,8 +32,8 @@ export function recorderState(s: RecorderStatus | null, now: number) {
   return { online: now - s.at < RECORDER_STALE_MS, since: s.at };
 }
 
-export function Activity({ status: st, onLive, uid, alerts, setAlerts, onHowToInstall }: {
-  status: Live<RecorderStatus>; onLive: () => void; uid: string; alerts: Synced | null; setAlerts: (s: Synced) => void; onHowToInstall: () => void;
+export function Activity({ status: st, onLive, uid, alerts, push, onHowToInstall }: {
+  status: Live<RecorderStatus>; onLive: () => void; uid: string; alerts: Synced | null; push: AlertsWriter<Synced>; onHowToInstall: () => void;
 }) {
   const now = useNow();
   const today = startOfDay(now);
@@ -44,7 +45,7 @@ export function Activity({ status: st, onLive, uid, alerts, setAlerts, onHowToIn
   const events = ev.data;
   const status = st.data;
   const offline = useOffline(ev.fromCache || st.fromCache);
-  const list = listState(events, ev.error, ev.fromCache);
+  const list = listState(events, ev.error, ev.fromCache, offline);
   const slow = useAfter(list === 'loading', 10_000);
   const [sel, setSel] = useState<string | null>(() => new URLSearchParams(location.search).get('e'));
   const cur = useMemo(() => events?.find((e) => e.id === sel) ?? events?.[0] ?? null, [events, sel]);
@@ -85,7 +86,7 @@ export function Activity({ status: st, onLive, uid, alerts, setAlerts, onHowToIn
         </div>
         {still ? <Still s={still} onClose={() => setStill(null)} /> : <Player e={cur} state={list} />}
       </div>
-      <AlertsCard uid={uid} alerts={alerts} setAlerts={setAlerts} onHowToInstall={onHowToInstall} />
+      <AlertsCard uid={uid} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />
       {offline && (
         <div className="offbar" data-testid="offline-bar">
           <span>No connection. Showing visits saved on this phone.</span>

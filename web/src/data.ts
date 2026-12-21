@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { collection, disableNetwork, doc, enableNetwork, onSnapshot, orderBy, query, setDoc, where, type FirestoreError } from 'firebase/firestore';
+import { clearIndexedDbPersistence, collection, disableNetwork, doc, enableNetwork, onSnapshot, orderBy, query, setDoc, terminate, where, type FirestoreError } from 'firebase/firestore';
+import { signOut } from 'firebase/auth';
 import { getDownloadURL, ref } from 'firebase/storage';
 import { auth, db, storage } from './firebase';
 import type { PorchEvent, RecorderStatus, StorageStatus } from './types';
@@ -38,6 +39,17 @@ export function useRecorderStatus(): Live<RecorderStatus> {
     (d) => setSt({ data: d.exists() ? (d.data() as RecorderStatus) : null, error: null, fromCache: d.metadata.fromCache }),
     (e) => setSt((o) => ({ ...o, error: code(e) }))), [n]);
   return { ...st, retry };
+}
+
+/** Sign out and leave nothing behind on this phone: Firestore's saved copy of the visits (IndexedDB) and the saved
+ * clip links go too. The Firestore instance can't be used after that, so the app reloads to the code screen. */
+export async function signOutHere() {
+  try { await signOut(auth); } finally {
+    try { localStorage.removeItem(URLS_KEY); } catch { /* private mode */ }
+    await terminate(db).catch(() => {});
+    await clearIndexedDbPersistence(db).catch(() => {});   // fails only if another Porch tab still has it open
+    location.reload();
+  }
 }
 
 /** navigator.onLine, kept current. */

@@ -39,6 +39,16 @@ async function store(env: PushEnv, sub: SubLike, p: Prefs): Promise<string> {
   return id;
 }
 
+/** On open, the doc already holds these switches: refresh it (keys, updatedAt) without waiting. With no signal the
+ * write never settles, and waiting on it left the Settings switches greyed out. Firestore sends it once back online. */
+function refresh(env: PushEnv, id: string, sub: SubLike, p: Prefs) {
+  const old = env.saved.get()?.deviceId;
+  env.saved.set({ prefs: p, deviceId: id, optOut: false });
+  env.writeDevice(id, sub.toJSON() as SubJSON, p)
+    .then(() => { if (old && old !== id) return env.deleteDevice(old); })
+    .catch(() => {});
+}
+
 /** Runs on every app open: re-subscribes if the subscription is missing or was dropped, refreshes the stored endpoint. */
 export async function resync(env: PushEnv): Promise<Synced> {
   const saved = env.saved.get();
@@ -54,7 +64,7 @@ export async function resync(env: PushEnv): Promise<Synced> {
     if (sub) {
       const id = await env.idOf(sub.endpoint);
       const remote = await env.readDevice(id);
-      if (remote) return { state: 'on', prefs: remote, deviceId: await store(env, sub, remote), optOut };
+      if (remote) { refresh(env, id, sub, remote); return { state: 'on', prefs: remote, deviceId: id, optOut }; }
       if (!wanted) return { state: 'off', prefs: NO_PREFS, optOut };
       // The doc is gone though this phone had alerts on: the PC drops subscriptions Apple says are dead. Start fresh.
       await sub.unsubscribe().catch(() => false);
@@ -81,3 +91,23 @@ export async function applyPrefs(env: PushEnv, p: Prefs): Promise<Synced> {
   const sub = (await env.getSubscription()) ?? (await env.subscribe());
   return { state: 'on', prefs: p, deviceId: await store(env, sub, p), optOut: false };
 }
+
+/** Alerts state from two sources: a tap (savePrefs) and a background re-sync (syncPush). A re-sync that overlapped a tap
+ * read the doc before the tap's write, so its answer is dropped: a tap always wins. Among each kind, the newest wins. */
+export function alertsWriter<T>(set: (v: T) => void) {
+  let epoch = 0, taps = 0, syncs = 0;
+  return {
+    tap(p: Promise<T>): Promise<T> {
+      const me = ++taps; epoch++;
+      return p.finally(() => { epoch++; }).then((v) => { if (me === taps) set(v); return v; });
+    },
+    sync(p: Promise<T>): Promise<T> {
+      const e = epoch, me = ++syncs;
+      return p.then((v) => { if (e === epoch && me === syncs) set(v); return v; });
+    },
+  };
+}
+export type AlertsWriter<T> = ReturnType<typeof alertsWriter<T>>;
+
+/** Alerts just came on for this phone (from off, gone or never): time for a test alert so its owner sees one. */
+export const justTurnedOn = (before: Synced | null, after: Synced) => after.state === 'on' && !!after.deviceId && before?.state !== 'on';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyPrefs, NO_PREFS, RINGS_ONLY, resync, type Prefs, type PushEnv, type Saved, type SubLike } from './pushsync';
+import { alertsWriter, applyPrefs, justTurnedOn, NO_PREFS, RINGS_ONLY, resync, type Prefs, type PushEnv, type Saved, type SubLike, type Synced } from './pushsync';
 
 function fake(o: { perm?: NotificationPermission; sub?: string | null; docs?: Record<string, Prefs>; saved?: Saved | null; subscribeFails?: boolean; support?: PushEnv['support'] } = {}) {
   let sub: SubLike | null = null;
@@ -79,5 +79,58 @@ describe('switches from a tap', () => {
   });
   it('a refused permission is an error with the way back', async () => {
     await expect(applyPrefs(fake({ perm: 'denied' }).env, RINGS_ONLY)).rejects.toThrow(/Notifications > Porch/);
+  });
+});
+
+describe('re-sync with no signal', () => {
+  it('does not wait on the refresh write (offline it never settles), so the switches still load', async () => {
+    const f = fake({ sub: 'https://push.example/a', docs: { 'id:https://push.example/a': RINGS_ONLY } });
+    f.env.writeDevice = () => new Promise(() => {});   // Firestore offline: queued, never resolves
+    const r = await Promise.race([resync(f.env), new Promise((res) => setTimeout(() => res('hung'), 200))]);
+    expect(r).toMatchObject({ state: 'on', prefs: RINGS_ONLY, deviceId: 'id:https://push.example/a' });
+  });
+});
+
+describe('a tap always wins over a re-sync', () => {
+  const later = <T,>() => { let r!: (v: T) => void; const p = new Promise<T>((x) => { r = x; }); return { p, r }; };
+  const s = (rings: boolean): Synced => ({ state: 'on', prefs: { ...NO_PREFS, rings } });
+  it('a re-sync that started before a tap and lands after it is dropped', async () => {
+    const seen: Synced[] = [];
+    const w = alertsWriter<Synced>((v) => seen.push(v));
+    const sync = later<Synced>(), tap = later<Synced>();
+    const a = w.sync(sync.p), b = w.tap(tap.p);
+    tap.r(s(false)); await b;
+    sync.r(s(true)); await a;
+    expect(seen).toEqual([s(false)]);
+  });
+  it('a re-sync that started during a tap is dropped too (it may have read the doc before the tap wrote it)', async () => {
+    const seen: Synced[] = [];
+    const w = alertsWriter<Synced>((v) => seen.push(v));
+    const tap = later<Synced>(), sync = later<Synced>();
+    const b = w.tap(tap.p), a = w.sync(sync.p);
+    tap.r(s(false)); await b;
+    sync.r(s(true)); await a;
+    expect(seen).toEqual([s(false)]);
+  });
+  it('a re-sync after the tap applies; of two re-syncs only the newest does', async () => {
+    const seen: Synced[] = [];
+    const w = alertsWriter<Synced>((v) => seen.push(v));
+    await w.tap(Promise.resolve(s(false)));
+    const one = later<Synced>(), two = later<Synced>();
+    const a = w.sync(one.p), b = w.sync(two.p);
+    two.r(s(true)); await b;
+    one.r(s(false)); await a;
+    expect(seen).toEqual([s(false), s(true)]);
+  });
+});
+
+describe('test alert after turning on', () => {
+  it('only when this phone goes from not-on to on', () => {
+    const on: Synced = { state: 'on', prefs: RINGS_ONLY, deviceId: 'd' };
+    expect(justTurnedOn({ state: 'off', prefs: NO_PREFS }, on)).toBe(true);
+    expect(justTurnedOn(null, on)).toBe(true);
+    expect(justTurnedOn({ state: 'gone', prefs: RINGS_ONLY }, on)).toBe(true);
+    expect(justTurnedOn(on, { ...on, prefs: { ...RINGS_ONLY, motion: true } })).toBe(false);
+    expect(justTurnedOn({ state: 'on', prefs: RINGS_ONLY }, { state: 'off', prefs: NO_PREFS })).toBe(false);
   });
 });

@@ -3,6 +3,7 @@ import { collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, setDoc } from 
 import { db } from './firebase';
 import { VAPID_PUBLIC_KEY } from './config';
 import { anyOn, applyPrefs, resync, type Prefs, type PushEnv, type Saved, type Synced } from './pushsync';
+import { runTestAlert, type TestOutcome } from './testalert';
 
 export { NO_PREFS, RINGS_ONLY, anyOn, type Prefs, type Synced, type AlertsState } from './pushsync';
 
@@ -64,17 +65,15 @@ export async function countPhones(uid: string): Promise<number> {
   return s.docs.filter((d) => anyOn(d.data() as Prefs)).length;
 }
 
-/** "Send test alert": writes pushtest/{this phone's device id}; the PC pushes to this phone, then deletes the request.
- * Resolves 'sent' once the PC has taken it, 'no-answer' if it hasn't within `ms`. */
-export async function sendTestAlert(uid: string, deviceId: string, ms = 20_000): Promise<'sent' | 'no-answer'> {
+/** "Send test alert": writes pushtest/{this phone's device id}; the PC pushes to this phone and writes back how it went.
+ * The wait starts before the write, so with no signal it ends instead of spinning. */
+export function sendTestAlert(uid: string, deviceId: string, ms = 20_000): Promise<TestOutcome> {
   const ref = doc(db, 'pushtest', deviceId);
-  await setDoc(ref, { by: uid, at: Date.now() });
-  return new Promise((resolve, reject) => {
-    let seen = false;
-    const t = setTimeout(() => { stop(); resolve('no-answer'); }, ms);
-    const stop = onSnapshot(ref, { includeMetadataChanges: true }, (s) => {
-      if (s.exists()) { if (!s.metadata.hasPendingWrites) seen = true; return; }
-      if (!s.metadata.fromCache && (seen || !s.metadata.hasPendingWrites)) { clearTimeout(t); stop(); resolve('sent'); }
-    }, (e) => { clearTimeout(t); stop(); reject(e); });
-  });
+  return runTestAlert({
+    online: () => navigator.onLine !== false,
+    now: Date.now,
+    write: (at) => setDoc(ref, { by: uid, at }),
+    watch: (on, err) => onSnapshot(ref, { includeMetadataChanges: true },
+      (s) => on({ exists: s.exists(), pending: s.metadata.hasPendingWrites, fromCache: s.metadata.fromCache, data: s.data() }), err),
+  }, ms);
 }

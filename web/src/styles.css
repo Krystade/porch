@@ -200,6 +200,8 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .alertcard p { font-size:13px; color:var(--sec); }
 .alertcard .ac-err { color:#FFB4AB; }
 .alertcard .btn { margin-top:9px; width:100%; }
+.alertcard .ac-acts { display:flex; gap:8px; margin-top:9px; }
+.alertcard .ac-acts .btn { margin-top:0; flex:1; padding:8px 10px; white-space:nowrap; }
 .note.err { color:#FFB4AB; }
 .modenote.err { color:#FFB4AB; }
 .inline-link { color:var(--tint); font-size:inherit; display:inline; }

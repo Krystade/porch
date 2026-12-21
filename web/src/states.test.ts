@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { followToday, isNetworkCode, listState, loginMessage, memberGate, phonesLabel } from './states';
+import { alertsCard, CARD_SNOOZE_MS, followToday, listState, loginMessage, memberGate, phonesLabel } from './states';
 import { nextDay, prevDay, startOfDay } from './time';
 
 describe('member gate', () => {
@@ -28,16 +28,35 @@ describe('login messages', () => {
 });
 
 describe('list state', () => {
-  it('an error is never an empty day, and a cache-only empty day is not "nobody came"', () => {
-    expect(listState(null, 'permission-denied', false)).toBe('error');
-    expect(listState([], null, true)).toBe('offline-empty');
-    expect(listState([], null, false)).toBe('empty');
-    expect(listState(null, null, false)).toBe('loading');
-    expect(listState([1], null, true)).toBe('list');
+  it('an error is never an empty day, and an empty day from the saved copy is not "nobody came"', () => {
+    expect(listState(null, 'permission-denied', false, false)).toBe('error');
+    expect(listState([], null, true, true)).toBe('offline-empty');
+    expect(listState([], null, false, false)).toBe('empty');
+    expect(listState(null, null, false, false)).toBe('loading');
+    expect(listState([1], null, true, true)).toBe('list');
   });
-  it('network codes', () => {
-    expect(isNetworkCode('unavailable')).toBe(true);
-    expect(isNetworkCode('permission-denied')).toBe(false);
+  it('online, the saved copy answering empty first (before the server) is still loading, not "no visits saved"', () => {
+    expect(listState([], null, true, false)).toBe('loading');
+  });
+});
+
+describe('alerts card', () => {
+  const now = 1_000 * CARD_SNOOZE_MS;
+  it('off or dropped: always shown until subscribed; nothing when on, opted out or unknown', () => {
+    expect(alertsCard({ state: 'off' }, { state: 'off', at: now }, now)).toBe('off');
+    expect(alertsCard({ state: 'gone' }, null, now)).toBe('gone');
+    expect(alertsCard({ state: 'on' }, null, now)).toBeNull();
+    expect(alertsCard({ state: 'off', optOut: true }, null, now)).toBeNull();
+    expect(alertsCard({ state: 'unknown' }, null, now)).toBeNull();
+  });
+  it('a Safari tab says alerts need the Home Screen, so the dismissed install sheet is not the only word', () => {
+    expect(alertsCard({ state: 'install' }, null, now)).toBe('install');
+  });
+  it('install or denied can be put away for 30 days, or until the state changes', () => {
+    expect(alertsCard({ state: 'denied' }, { state: 'denied', at: now - 1 }, now)).toBeNull();
+    expect(alertsCard({ state: 'denied' }, { state: 'denied', at: now - CARD_SNOOZE_MS }, now)).toBe('denied');
+    expect(alertsCard({ state: 'denied' }, { state: 'install', at: now }, now)).toBe('denied');
+    expect(alertsCard({ state: 'install' }, { state: 'install', at: now }, now)).toBeNull();
   });
 });
 
