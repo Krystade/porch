@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import { precacheAndRoute, cleanupOutdatedCaches } from 'workbox-precaching';
+import { openFromNotification, type ClientsLike } from './swclick';
 
 declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: (string | { url: string; revision: string | null })[] };
 precacheAndRoute(self.__WB_MANIFEST);
@@ -18,9 +19,13 @@ self.addEventListener('push', (e) => {
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const url = new URL((e.notification.data?.url as string) ?? self.registration.scope, self.registration.scope).href;
-  e.waitUntil((async () => {
-    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const w of wins) { if ('navigate' in w) { await (w as WindowClient).navigate(url); return (w as WindowClient).focus(); } }
-    return self.clients.openWindow(url);
-  })());
+  e.waitUntil(openFromNotification(self.clients as unknown as ClientsLike, url, self.registration.scope));
+});
+
+// The push service replaced this phone's subscription: subscribe again; the app stores the new endpoint on its next open.
+self.addEventListener('pushsubscriptionchange', (e) => {
+  const ev = e as ExtendableEvent & { oldSubscription?: PushSubscription | null; newSubscription?: PushSubscription | null };
+  if (ev.newSubscription) return;
+  const key = ev.oldSubscription?.options.applicationServerKey;
+  if (key) ev.waitUntil(self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }).catch(() => undefined));
 });

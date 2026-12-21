@@ -48,6 +48,20 @@ service cloud.firestore {
       allow delete: if false;
     }
     match /snaps/{id} { allow read: if member(); allow write: if false; }
+    // "Send test alert": a member asks the PC to push to their phone (the id is that phone's device id). The PC sends,
+    // then deletes the request. Reading a request that is gone is allowed, so the phone can see it was taken.
+    match /pushtest/{id} {
+      allow read: if member() && (resource == null || resource.data.by == request.auth.uid);
+      allow create: if member()
+        && request.resource.data.keys().hasOnly(['by', 'at'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at is int;
+      allow update: if member() && resource.data.by == request.auth.uid
+        && request.resource.data.keys().hasOnly(['by', 'at'])
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.at is int;
+      allow delete: if false;
+    }
     match /status/{id} {
       allow read: if member();
       // The household mode is the one status members set: home / away / disarmed.

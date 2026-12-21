@@ -2,9 +2,14 @@
 // 3 yesterday (failed motion, ready ring, knock). Synthetic data only. Serial: the last test changes the recorder status.
 import { test, expect, type Page } from '@playwright/test';
 
+const FS = 'http://127.0.0.1:8180/v1/projects/demo-porch/databases/(default)/documents';
+const OWNER = { Authorization: 'Bearer owner' };
+
 test.describe.configure({ mode: 'serial' });
 
-async function login(page: Page, code = 'porch-test-1') {
+// The one-time 'Add to Home Screen' sheet (the test phone is an iPhone Safari tab) is marked seen unless a test wants it.
+async function login(page: Page, code = 'porch-test-1', { sheet = false } = {}) {
+  if (!sheet) await page.addInitScript(() => localStorage.setItem('porch.installSheet', 'seen'));
   await page.goto('./');
   await page.getByLabel('Household code').fill(code);
   await page.getByRole('button', { name: 'Open Porch' }).click();
@@ -100,6 +105,9 @@ test('settings shows the recorder and the account; sign out', async ({ page }) =
   await expect(page.getByRole('switch', { name: /Rings/ })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('button', { name: 'Open Porch' })).toBeVisible();
+  // Nothing of the household stays on the phone: Firestore's saved copy and the saved clip links are gone.
+  await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('firestore')))).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem('porch.urls'))).toBeNull();
 });
 
 test('a recorder that stopped checking in shows the offline banner', async ({ page, request }) => {
@@ -198,4 +206,172 @@ test('heard: a ring shows what was said, search finds words and knocks, a knock 
   await expect(page.getByTestId('search-hit')).toHaveCount(1);
   await page.getByTestId('search-hit').click();
   await expect(page.locator('.row.sel')).toContainText('0:30 · Knock');
+});
+
+test('a network failure at login says no connection, not a wrong code', async ({ page }) => {
+  await page.route(/127\.0\.0\.1:9119/, (r) => r.abort('internetdisconnected'));
+  await login(page);
+  await expect(page.getByRole('status')).toHaveText(/^No connection/);
+  await expect(page.getByRole('status')).not.toHaveText("That code isn't right.");
+});
+
+test('a cold start with no signal says it cannot reach Porch (never "Not in the household"), and Retry gets in', async ({ page, browser }) => {
+  test.setTimeout(60_000);
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  // Keep only the sign-in (Firebase Auth's IndexedDB), not Firestore's saved copy: a phone that never cached the household.
+  const state = await page.context().storageState({ indexedDB: true });
+  for (const o of state.origins as { localStorage: { name: string }[]; indexedDB?: { name: string }[] }[]) {
+    o.indexedDB = (o.indexedDB ?? []).filter((d) => d.name === 'firebaseLocalStorageDb');
+    o.localStorage = o.localStorage.filter((x) => !x.name.startsWith('firestore'));
+  }
+  const ctx = await browser.newContext({ ...test.info().project.use, storageState: state });
+  const p2 = await ctx.newPage();
+  await p2.route(/127\.0\.0\.1:8180/, (r) => r.abort());
+  await p2.goto('./');
+  await expect(p2.getByRole('heading', { name: "Can't reach Porch" })).toBeVisible({ timeout: 30_000 });
+  await expect(p2.getByText('Not in the household')).toHaveCount(0);
+  await expect(p2.getByRole('button', { name: 'Sign out' })).toHaveCount(0);
+  await p2.unroute(/127\.0\.0\.1:8180/);
+  await p2.getByRole('button', { name: 'Retry' }).click();
+  await expect(p2.getByTestId('event-row')).toHaveCount(3, { timeout: 20_000 });
+  await ctx.close();
+});
+
+test('losing signal shows a grey no-connection bar and the saved visits, not the red PC banner', async ({ page, context }) => {
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await context.setOffline(true);
+  await expect(page.getByTestId('offline-bar')).toContainText('No connection');
+  await expect(page.getByTestId('recorder-state')).toHaveText('No connection');
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText('Nobody has come by today.')).toHaveCount(0);
+  await context.setOffline(false);
+  await expect(page.getByTestId('offline-bar')).toHaveCount(0, { timeout: 15_000 });
+});
+
+test('a clip that cannot be fetched says so with Retry, and Retry loads it', async ({ page }) => {
+  test.setTimeout(60_000);
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await page.route(/127\.0\.0\.1:9219/, (r) => r.abort());
+  await page.evaluate(() => localStorage.removeItem('porch.urls'));
+  await page.reload();
+  await page.getByTestId('event-row').nth(2).click();
+  await expect(page.getByTestId('media-error')).toContainText("Couldn't load this clip.", { timeout: 25_000 });
+  await page.unroute(/127\.0\.0\.1:9219/);
+  await page.getByTestId('media-error').getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByTestId('clip')).toHaveAttribute('src', /clip\.mp4/, { timeout: 15_000 });
+  await expect(page.getByTestId('media-error')).toHaveCount(0);
+});
+
+test('search with no signal labels the saved results instead of claiming they are all', async ({ page, context }) => {
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await context.setOffline(true);
+  await page.getByTestId('search-open').click();
+  await expect(page.getByTestId('search-cached')).toContainText('Showing visits saved on this phone');
+  await expect(page.getByTestId('search-hit')).toHaveCount(3);
+  await expect(page.getByTestId('search-input')).toHaveAttribute('placeholder', 'Search visits');
+  await context.setOffline(false);
+});
+
+test('in a Safari tab, a one-time sheet explains Add to Home Screen', async ({ page }) => {
+  await login(page, 'porch-test-1', { sheet: true });
+  const sheet = page.getByTestId('install-sheet');
+  await expect(sheet).toContainText('Add to Home Screen');
+  await expect(sheet).toContainText('Open as Web App');
+  await sheet.getByRole('button', { name: 'Got it' }).click();
+  await expect(sheet).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId('event-row').first()).toBeVisible();
+  await expect(page.getByTestId('install-sheet')).toHaveCount(0);
+  // With the sheet gone, Activity still says why there are no alerts, and can be put away.
+  const card = page.getByTestId('alerts-card');
+  await expect(card).toContainText('Alerts are off in Safari');
+  await card.getByRole('button', { name: 'Show me how' }).click();
+  await expect(page.getByTestId('install-sheet')).toBeVisible();
+  await page.getByTestId('install-sheet').getByRole('button', { name: 'Got it' }).click();
+  await card.getByRole('button', { name: 'Not now' }).click();
+  await expect(card).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId('event-row').first()).toBeVisible();
+  await expect(page.getByTestId('alerts-card')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Show me how' }).click();
+  await expect(page.getByTestId('install-sheet')).toBeVisible();
+});
+
+test('left open past midnight, the day view moves on to the new today', async ({ page }) => {
+  const late = new Date(); late.setHours(23, 59, 0, 0);
+  await page.clock.install({ time: late });
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await page.clock.fastForward('02:00');
+  await expect(page.getByTestId('day-title')).toHaveText(/^Today, /);
+  await expect(page.getByTestId('day-title')).not.toHaveText(`Today, ${late.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`);
+  await expect(page.getByText('Nobody has come by today.')).toBeVisible({ timeout: 15_000 });
+});
+
+test('home-screen app: one tap turns on ring alerts and sends a first test alert; Settings counts the phone and shows what the PC said', async ({ page, request, context }) => {
+  test.setTimeout(90_000);
+  // Stand-ins for what headless WebKit lacks: Home Screen mode, notification permission, a push subscription.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', { value: true, configurable: true });
+    let perm = 'default';
+    (window as any).Notification = { get permission() { return perm; }, requestPermission: async () => (perm = 'granted') };
+    (window as any).PushManager = function PushManager() {};
+    let sub: any = null;
+    const pushManager = {
+      getSubscription: async () => sub,
+      subscribe: async () => (sub = { endpoint: 'https://web.push.apple.com/e2e-phone', toJSON() { return { endpoint: this.endpoint, keys: { p256dh: 'p', auth: 'a' } }; }, unsubscribe: async () => { sub = null; return true; } }),
+    };
+    const sw = { ready: Promise.resolve({ pushManager }), addEventListener() {}, removeEventListener() {}, startMessages() {}, register: async () => ({}) };
+    Object.defineProperty(navigator, 'serviceWorker', { value: sw, configurable: true });
+  });
+  await login(page);
+  const card = page.getByTestId('alerts-card');
+  await expect(card).toContainText('Get ring alerts on this phone');
+  await card.getByRole('button', { name: 'Turn on ring alerts' }).click();
+  await expect(card).toHaveCount(0);
+  // The recorder isn't running here: the test does what the PC does. It waits for a new request (no answer on it yet),
+  // checks it, and writes the answer back on it.
+  let name = '', by = '';
+  const nextRequest = async () => {
+    await expect.poll(async () => {
+      const docs = (await (await request.get(`${FS}/pushtest`, { headers: OWNER })).json()).documents ?? [];
+      const d = docs.find((x: any) => !x.fields.reason);
+      name = d?.name ?? ''; by = d?.fields.by.stringValue ?? '';
+      return d ? Object.keys(d.fields).sort() : null;
+    }, { timeout: 15_000 }).toEqual(['at', 'by']);
+  };
+  const answer = (reason: string, status: number) => request.patch(
+    `http://127.0.0.1:8180/v1/${name}?updateMask.fieldPaths=reason&updateMask.fieldPaths=sent&updateMask.fieldPaths=status&updateMask.fieldPaths=mine`,
+    { headers: OWNER, data: { fields: { reason: { stringValue: reason }, sent: { integerValue: reason === 'sent' ? '1' : '0' }, status: { integerValue: String(status) }, mine: { booleanValue: true } } } });
+  await nextRequest();   // turning alerts on sent a first test alert by itself
+  await answer('sent', 201);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('switch', { name: /Rings/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('phones')).toHaveText('1 phone gets alerts.');
+  await page.getByTestId('test-alert').click();
+  await nextRequest();
+  await answer('sent', 201);
+  await expect(page.getByTestId('test-result')).toHaveText(/^Sent to this phone/);
+  // A push Apple refused says so, with the code, though the PC then deletes the request.
+  await page.getByTestId('test-alert').click();
+  await nextRequest();
+  await answer('gone', 410);
+  await expect(page.getByTestId('test-result')).toHaveText(/expired \(410\)/);
+  await request.delete(`http://127.0.0.1:8180/v1/${name}`, { headers: OWNER });
+  await expect(page.getByTestId('test-result')).toHaveText(/expired \(410\)/);
+  // No signal: it says so instead of spinning on "Sending test alert…".
+  await context.setOffline(true);
+  await page.getByTestId('test-alert').click();
+  await expect(page.getByTestId('test-result')).toHaveText(/^No connection/, { timeout: 25_000 });
+  await context.setOffline(false);
+  // Clean up the request and the device so later runs start with no phones.
+  await request.delete(`http://127.0.0.1:8180/v1/${name}`, { headers: OWNER });
+  const devs = await (await request.get(`${FS}/members/${by}/devices`, { headers: OWNER })).json();
+  for (const d of devs.documents ?? []) await request.delete(`http://127.0.0.1:8180/v1/${d.name}`, { headers: OWNER });
 });

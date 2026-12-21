@@ -1,8 +1,12 @@
 // Mockup B: the selected visit plays at the top, a 24 h strip shows when things happened, the day's list below.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { useDayEvents, useFileUrl, useNow, useStorageStatus, fmtBytes } from './data';
+import { useDayEvents, useFileUrl, useNow, useStorageStatus, fmtBytes, useOffline, useAfter, type Live, type FileUrl } from './data';
+import { followToday, listState, type ListState } from './states';
+import { AlertsCard } from './AlertsCard';
+import type { Synced } from './push';
+import type { AlertsWriter } from './pushsync';
 import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } from './time';
 import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
@@ -28,11 +32,21 @@ export function recorderState(s: RecorderStatus | null, now: number) {
   return { online: now - s.at < RECORDER_STALE_MS, since: s.at };
 }
 
-export function Activity({ status, onLive }: { status: RecorderStatus | null; onLive: () => void }) {
+export function Activity({ status: st, onLive, uid, alerts, push, onHowToInstall }: {
+  status: Live<RecorderStatus>; onLive: () => void; uid: string; alerts: Synced | null; push: AlertsWriter<Synced>; onHowToInstall: () => void;
+}) {
   const now = useNow();
   const today = startOfDay(now);
   const [day, setDay] = useState(today);
-  const events = useDayEvents(day, nextDay(day));
+  // Midnight (or coming back to the app next morning): a view on today moves on to the new today.
+  const prevToday = useRef(today);
+  useEffect(() => { if (today !== prevToday.current) { const was = prevToday.current; setDay((d) => followToday(d, was, today)); prevToday.current = today; } }, [today]);
+  const ev = useDayEvents(day, nextDay(day));
+  const events = ev.data;
+  const status = st.data;
+  const offline = useOffline(ev.fromCache || st.fromCache);
+  const list = listState(events, ev.error, ev.fromCache, offline);
+  const slow = useAfter(list === 'loading', 10_000);
   const [sel, setSel] = useState<string | null>(() => new URLSearchParams(location.search).get('e'));
   const cur = useMemo(() => events?.find((e) => e.id === sel) ?? events?.[0] ?? null, [events, sel]);
   const rec = recorderState(status, now);
@@ -57,8 +71,8 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
           <div>
             <h1>{cam?.name ?? 'Front Door'}</h1>
             <div className="st" data-testid="recorder-state">
-              <span className={`dot ${rec.online ? 'ok' : 'bad'}`} />
-              {rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
+              <span className={`dot ${offline ? 'idle' : rec.online ? 'ok' : 'bad'}`} />
+              {offline ? 'No connection' : rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
               {mode === 'home' && <span className="modechip">Home</span>}
               {mode === 'disarmed' && <span className="modechip">Motion off</span>}
             </div>
@@ -70,9 +84,17 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
             <button className="livebtn" onClick={onLive}><i />Live</button>
           </div>
         </div>
-        {still ? <Still s={still} onClose={() => setStill(null)} /> : <Player e={cur} />}
+        {still ? <Still s={still} onClose={() => setStill(null)} /> : <Player e={cur} state={list} />}
       </div>
-      {!rec.online && (
+      <AlertsCard uid={uid} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />
+      {offline && (
+        <div className="offbar" data-testid="offline-bar">
+          <span>No connection. Showing visits saved on this phone.</span>
+          <button onClick={ev.retry}>Retry</button>
+        </div>
+      )}
+      {/* This phone's own outage isn't the PC's: no red banner while offline, on a load error, or before anything loaded. */}
+      {!offline && !st.error && !rec.online && (status || (events !== null && !ev.fromCache)) && (
         <div className="banner" role="alert">
           <b>{rec.since ? `PC recorder offline since ${clock(rec.since)}${now - rec.since > 86_400_000 ? ` ${weekday(rec.since)}` : ''}.` : 'The PC recorder has never checked in.'}</b>{' '}
           Ring still alerts, but new visits won't be saved until it's back.
@@ -101,9 +123,11 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
           </div>
         </div>
       )}
-      <div className="list">
-        {events === null && <div className="empty">Loading…</div>}
-        {events?.length === 0 && <div className="empty">{day === today ? 'Nobody has come by today.' : 'Nobody came by this day.'}</div>}
+      <div className="list" data-testid="list" data-state={list}>
+        {list === 'loading' && <><Skeleton /><Skeleton /><Skeleton />{slow && <Retry msg="Still loading. Check your connection." onRetry={ev.retry} />}</>}
+        {list === 'error' && <Retry msg="Couldn't load visits." why={ev.error} onRetry={ev.retry} />}
+        {list === 'offline-empty' && <Retry msg="No visits saved on this phone for this day. They'll show when you're back online." onRetry={ev.retry} />}
+        {list === 'empty' && <div className="empty">{day === today ? 'Nobody has come by today.' : 'Nobody came by this day.'}</div>}
         {events?.map((e) => <Row key={e.id} e={e} sel={cur?.id === e.id} onClick={() => { setSel(e.id); setStill(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
       </div>
       {cur && <p className="foot">{ago(cur.at, now)} · {cur.kept ? 'kept until someone un-keeps it' : 'oldest clips go first when space runs low'}</p>}
@@ -112,46 +136,68 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
 }
 
 function SnapThumb({ s, sel, onClick }: { s: SnapDoc; sel: boolean; onClick: () => void }) {
-  const url = useFileUrl(s.path);
+  const f = useFileUrl(s.path);
   return (
     <button className={`sthumb ${sel ? 'sel' : ''}`} onClick={onClick} aria-label={`Snapshot at ${clock(s.at)}`} data-testid="snap-thumb">
-      <span className="snap">{url ? <img src={url} alt="" /> : null}</span>
+      <Pic f={f} />
       <span className="sclock">{clock(s.at).replace(':00', '').replace(' ', '')}</span>
     </button>
   );
 }
 
 function Still({ s, onClose }: { s: SnapDoc; onClose: () => void }) {
-  const url = useFileUrl(s.path);
+  const f = useFileUrl(s.path);
   return (
     <div className="player" data-testid="still">
-      <span className="snap">{url ? <img src={url} alt="" /> : null}</span>
+      <Pic f={f} />
+      {f.error && <MediaError what="snapshot" onRetry={f.retry} />}
       <span className="ptitle">Snapshot · {clock(s.at)}</span>
       <button className="keep" onClick={onClose} aria-label="Back to the visit">Done</button>
     </div>
   );
 }
 
-function Snap({ path, className }: { path?: string | null; className?: string }) {
-  const url = useFileUrl(path);
-  return <span className={`snap ${className ?? ''}`}>{url ? <img src={url} alt="" /> : null}</span>;
+/** A still or thumbnail: grey while loading, a broken-picture mark when it couldn't load. */
+function Pic({ f }: { f: FileUrl }) {
+  if (f.error) return <span className="snap broken" data-testid="broken"><svg viewBox="0 0 24 24" aria-label="Couldn't load picture"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M3 16l5-5 4 4 3-3 6 6M4 4l16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg></span>;
+  return <span className="snap">{f.url ? <img src={f.url} alt="" onError={f.failed} /> : null}</span>;
 }
 
-function Player({ e }: { e: PorchEvent | null }) {
+function Snap({ path }: { path?: string | null }) {
+  return <Pic f={useFileUrl(path)} />;
+}
+
+function MediaError({ what, onRetry }: { what: 'clip' | 'snapshot'; onRetry: () => void }) {
+  return (
+    <div className="pover err" role="status" data-testid="media-error">
+      <p>Couldn't load this {what}.</p>
+      <button className="btn small" onClick={onRetry}>Retry</button>
+    </div>
+  );
+}
+
+function Player({ e, state }: { e: PorchEvent | null; state: ListState }) {
   const poster = useFileUrl(e?.snapshot);
   const clip = useFileUrl(e?.status === 'ready' ? e.clip : null);
-  if (!e) return <div className="player"><span className="snap empty-snap">No visits yet</span></div>;
+  if (!e) {
+    if (state === 'loading') return <div className="player" data-testid="player-loading"><span className="snap skel-snap"><span className="spin" aria-label="Loading" /></span></div>;
+    if (state === 'empty') return <div className="player"><span className="snap empty-snap">No visits yet</span></div>;
+    return <div className="player"><span className="snap" /></div>;
+  }
+  const wantClip = e.status === 'ready' && !!e.clip;
   return (
     <div className="player" data-testid="player">
-      {clip
-        ? <video key={clip} src={clip} poster={poster ?? undefined} controls playsInline preload="metadata" data-testid="clip" />
-        : <span className="snap">{poster ? <img src={poster} alt="" /> : null}</span>}
+      {clip.url
+        ? <video key={clip.url} src={clip.url} poster={poster.url ?? undefined} controls playsInline preload="metadata" data-testid="clip" onError={clip.failed} />
+        : <span className="snap">{poster.url ? <img src={poster.url} alt="" onError={poster.failed} /> : null}</span>}
+      {wantClip && !clip.url && !clip.error && <div className="pover" aria-label="Loading clip"><span className="spin" /></div>}
+      {wantClip && clip.error && <MediaError what="clip" onRetry={() => { clip.retry(); poster.retry(); }} />}
       <span className="ptitle"><span className={`dot ${e.kind}`} />{kindName(e.kind)} · {clock(e.at)}</span>
       {e.status === 'recording' && <span className="recbadge"><i />Recording — plays when saved</span>}
       {e.status === 'failed' && <span className="recbadge fail">Clip didn't save{e.error ? `: ${e.error}` : ''}</span>}
       {e.status === 'missed' && <span className="recbadge fail">Not saved — the recorder was off</span>}
       {e.status === 'ready' && <KeepButton e={e} />}
-      {e.status === 'ready' && clip && <ShareButton e={e} url={clip} />}
+      {e.status === 'ready' && clip.url && <ShareButton e={e} url={clip.url} />}
       {e.description && <p className="pdesc" data-testid="desc">{e.description}</p>}
       {e.transcript && <p className="pdesc said" data-testid="transcript">“{e.transcript}”</p>}
     </div>
@@ -216,3 +262,17 @@ function Row({ e, sel, onClick }: { e: PorchEvent; sel: boolean; onClick: () => 
 }
 
 export const fmtDur = (s?: number) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '');
+
+function Skeleton() {
+  return <div className="row skel" aria-hidden><span className="th"><span className="snap" /></span><span className="tx"><i /><i /></span></div>;
+}
+
+function Retry({ msg, why, onRetry }: { msg: string; why?: string | null; onRetry: () => void }) {
+  return (
+    <div className="empty retry" role="status" data-testid="list-retry">
+      <p>{msg}</p>
+      {why && why !== 'unavailable' && <p className="why">{why}</p>}
+      <button className="btn small" onClick={onRetry}>Retry</button>
+    </div>
+  );
+}

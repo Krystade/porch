@@ -7,6 +7,7 @@ import { Pusher, vapidSender } from './push.ts';
 import { type Mode, Recorder, eventId } from './pipeline.ts';
 import { RingLink, friendlyRingError, ringDoorbells, type RingSetup } from './ring.ts';
 import { serveLive } from './live.ts';
+import { serveTestPush } from './testpush.ts';
 import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
 import { listener } from './listen.ts';
@@ -81,6 +82,7 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
   // live.ts reports a dead offer listener only through this log line; Live can't connect again until a restart.
   const liveFailed = () => { live.ok = false; live.failedAt = Date.now(); void heartbeat(); };
   if (!await optional('live view', () => serveLive(store.db, cams, (m) => { if (/^live listener failed/.test(m)) liveFailed(); log(m); }), log)) liveFailed();
+  await optional('test alerts', () => serveTestPush(store.db, vapidSender(cfg.vapid), log, cfg.appUrl || '/porch/'), log);
   await optional('evening summary', () => scheduleSummary(store, pusher, cfg.appUrl ?? '', log), log);
   await optional('hourly snaps', () => scheduleSnaps(store, cams, log), log);
   // Visits from the last day that never got Ring's analysis (recorder restarted before it arrived).
