@@ -51,6 +51,16 @@ export class RingCameraSource implements CameraSource {
     catch { return null; }   // battery cameras refuse snapshots while streaming or too often; the clip still records
   }
   record(file: string, seconds: number) { return this.cam.recordToFile(file, seconds); }
+  /** Ring's free analysis of the visit: person/package/vehicle/animal, Familiar Faces names, a one-line description. */
+  async describe(kind: 'ring' | 'motion', at: number) {
+    if (!this.rest) return null;
+    const h = await this.rest.request<{ items?: any[] }>({ url: `https://api.ring.com/evm/v2/history/devices/${this.id}?limit=20` });
+    const want = kind === 'ring' ? 'ding' : 'motion';
+    const best = (h.items ?? []).filter((e) => e.event_type === want && Math.abs(Date.parse(e.start_time) - at) < 90_000)
+      .sort((a, b) => Math.abs(Date.parse(a.start_time) - at) - Math.abs(Date.parse(b.start_time) - at))[0];
+    if (!best || best.is_active) return null;
+    return ringAnalysis(best.cv);
+  }
   async pastEvents(since: number) {
     if (!this.rest) return [];
     const h = await this.rest.request<{ items?: { event_type: string; start_time: string }[] }>(
@@ -156,4 +166,20 @@ export function pollActive(rest: Rest, cams: RingCameraSource[], everyMs = 3_000
     if (seen.size > 500) seen.clear();
   };
   return setInterval(() => { tick().catch(() => {}); }, everyMs);
+}
+
+/** Maps Ring's cv block to Porch tags. Ring's placeholder text ("Motion detected.") is not a description. */
+export function ringAnalysis(cv: any): { tags: string[]; names: string[]; description: string | null } {
+  const types = new Set<string>([cv?.detection_type, ...(cv?.detection_types ?? []).map((d: any) => d?.detection_type)].filter(Boolean));
+  const tags = new Set<string>();
+  if (cv?.person_detected || types.has('human')) tags.add('person');
+  for (const t of types) {
+    if (/package/.test(t)) tags.add('package');
+    if (/vehicle|car/.test(t)) tags.add('vehicle');
+    if (/animal|pet|dog|cat/.test(t)) tags.add('animal');
+  }
+  const names = [...new Set<string>((cv?.profiles ?? []).filter((p: any) => p?.resolution_status === 'named' && p.profile_name).map((p: any) => p.profile_name))];
+  const d: string | null = cv?.full_description ?? null;
+  const description = d && !/^(motion|someone|a person)? ?(detected|is at your|rang)/i.test(d) && d !== 'Motion detected.' ? d : null;
+  return { tags: [...tags], names, description };
 }

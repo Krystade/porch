@@ -24,11 +24,16 @@ test("today's visits: newest first, the recording one on top shows it is still r
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toContainText('Recording…');
   await expect(rows.nth(1)).toContainText('Motion');
-  await expect(rows.nth(1)).toContainText('Package');
+  await expect(rows.nth(1)).toContainText('0:30 · Sam · package');
   await expect(rows.nth(2)).toContainText('Ring');
   await expect(page.getByTestId('player')).toContainText('Recording — plays when saved');
   await expect(page.getByTestId('recorder-state')).toHaveText('Recorder on · Battery 82%');
   await expect(page.getByRole('alert')).toHaveCount(0);
+  await rows.nth(1).click();
+  await expect(page.getByTestId('desc')).toHaveText('Sam leaves a box by the door.');
+  await rows.nth(2).click();
+  await expect(rows.nth(2)).toContainText('0:30 · Person');
+  await expect(page.getByTestId('desc')).toHaveCount(0);
 });
 
 test('tapping a saved visit loads its clip in the player', async ({ page }) => {

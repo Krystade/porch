@@ -59,3 +59,16 @@ describe('pollHistory', () => {
     expect(c.got.map((e) => `${e.kind}/${e.via}`)).toEqual(['motion/history', 'ring/active']);
   });
 });
+
+describe('ringAnalysis', () => {
+  it('maps detections, named faces and a real description; drops the placeholder text', async () => {
+    const { ringAnalysis } = await import('../src/ring.ts');
+    expect(ringAnalysis({ person_detected: true, detection_type: 'human', detection_types: [{ detection_type: 'human' }, { detection_type: 'package_delivery' }],
+      profiles: [{ resolution_status: 'named', profile_name: 'Alex' }, { resolution_status: 'unknown', profile_name: null }],
+      full_description: 'Alex drops off a box at the door.' }))
+      .toEqual({ tags: ['person', 'package'], names: ['Alex'], description: 'Alex drops off a box at the door.' });
+    expect(ringAnalysis({ person_detected: null, detection_type: null, full_description: 'Motion detected.' }))
+      .toEqual({ tags: [], names: [], description: null });
+    expect(ringAnalysis(null)).toEqual({ tags: [], names: [], description: null });
+  });
+});

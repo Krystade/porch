@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { loadConfig, paths } from './config.ts';
 import { Store } from './store.ts';
 import { Pusher, vapidSender } from './push.ts';
-import { Recorder } from './pipeline.ts';
+import { Recorder, eventId } from './pipeline.ts';
 import { ringDoorbells } from './ring.ts';
 import { serveLive } from './live.ts';
 import type { CameraSource } from './camera.ts';
@@ -40,6 +40,12 @@ async function main() {
   await beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`));   // past this point nothing may throw: a retry would attach twice
   setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
   serveLive(store.db, cams, log);
+  // Visits from the last day that never got Ring's analysis (recorder restarted before it arrived).
+  const recent = await store.eventsBetween(startedAt - 86_400_000, startedAt).catch(() => []);
+  for (const e of recent) {
+    const c = cams.find((x) => x.id === e.cameraId);
+    if (c && e.description === undefined) rec.enrich(c, eventId(e.at, c.id), e.kind, e.at);
+  }
   if (lastBeat) for (const c of cams) await rec.backfill(c, lastBeat, startedAt).catch((e) => log(`backfill failed: ${e.message}`));
   await enforce();
   setInterval(enforce, 6 * 3600_000);

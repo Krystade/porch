@@ -34,7 +34,7 @@ const sofar = (f: number) => today.getTime() + Math.floor((now - 60_000 - today.
 const yday = (h: number, m: number) => { const d = new Date(today); d.setDate(d.getDate() - 1); d.setHours(h, m); return d.getTime(); };
 const evs = [
   { kind: 'ring', at: sofar(0.3), status: 'ready', tags: ['person'] },
-  { kind: 'motion', at: sofar(0.7), status: 'ready', tags: ['package'] },
+  { kind: 'motion', at: sofar(0.7), status: 'ready', tags: ['person', 'package'], names: ['Sam'], description: 'Sam leaves a box by the door.' },
   { kind: 'motion', at: now - 20_000, status: 'recording', tags: [] },
   { kind: 'ring', at: yday(18, 15), status: 'ready', tags: ['person'] },
   { kind: 'motion', at: yday(20, 52), status: 'failed', tags: [], error: 'stream did not start' },
@@ -44,7 +44,8 @@ for (const e of evs) {
   const snapshot = await store.upload(`events/${id}/snapshot.jpg`, snap, 'image/jpeg');
   const clip = e.status === 'ready' ? await store.upload(`events/${id}/clip.mp4`, clipFile, 'video/mp4') : null;
   await store.createEvent(id, { kind: e.kind, at: e.at, camera: 'Front Door', cameraId: 'fake-1', status: e.status, tags: [...e.tags], snapshot, clip,
-    ...(e.status === 'ready' ? { durationS: 30, bytes: 6_200_000 } : {}), ...('error' in e ? { error: e.error } : {}) });
+    ...(e.status === 'ready' ? { durationS: 30, bytes: 6_200_000 } : {}), ...('error' in e ? { error: e.error } : {}),
+    ...('names' in e ? { names: [...e.names], description: e.description } : {}) });
 }
 await store.db.doc('status/recorder').set({ at: mode === 'stale' ? now - 47 * 60_000 : now, cameras: [{ id: 'fake-1', name: 'Front Door', model: 'Battery Doorbell Plus', battery: 82, wifi: -52, wired: false }] });
 await store.db.doc('status/storage').set({ at: now, rollingBytes: 1_240_000_000, keptBytes: 41_000_000, limitBytes: 3e9, keptLimitBytes: 1e9, oldestAt: yday(18, 15) - 18 * 86_400_000 });

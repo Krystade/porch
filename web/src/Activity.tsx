@@ -8,12 +8,14 @@ import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
 
 const kindName = (k: PorchEvent['kind']) => (k === 'ring' ? 'Ring' : 'Motion');
-const who = (e: PorchEvent) => {
+const TAG_NAMES: Record<string, string> = { person: 'Person', package: 'Package', vehicle: 'Vehicle', animal: 'Animal' };
+/** "Sam", "Sam · package", "Person", "Person · package": named faces (Ring Familiar Faces) beat the generic label. */
+export const who = (e: PorchEvent) => {
   const t = e.tags ?? [];
-  if (t.includes('person') && t.includes('package')) return 'Person · package';
-  if (t.includes('person')) return 'Person';
-  if (t.includes('package')) return 'Package';
-  return null;
+  const names = e.names ?? [];
+  const parts = names.length ? [names.join(' & ')] : t.includes('person') ? ['Person'] : [];
+  for (const k of ['package', 'vehicle', 'animal']) if (t.includes(k)) parts.push(parts.length ? k : TAG_NAMES[k]);
+  return parts.length ? parts.join(' · ') : null;
 };
 
 export function recorderState(s: RecorderStatus | null, now: number) {
@@ -103,6 +105,7 @@ function Player({ e }: { e: PorchEvent | null }) {
       {e.status === 'failed' && <span className="recbadge fail">Clip didn't save{e.error ? `: ${e.error}` : ''}</span>}
       {e.status === 'missed' && <span className="recbadge fail">Not saved — the recorder was off</span>}
       {e.status === 'ready' && <KeepButton e={e} />}
+      {e.description && <p className="pdesc" data-testid="desc">{e.description}</p>}
     </div>
   );
 }

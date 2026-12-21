@@ -124,3 +124,4 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .btn.talk { background:var(--tint); color:#fff; }
 .btn.talk.on { background:var(--live); }
 .note.err { color:var(--live); }
+.pdesc { padding:8px 16px 0; font-size:14px; color:var(--sec); }

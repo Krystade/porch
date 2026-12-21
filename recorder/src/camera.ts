@@ -4,6 +4,7 @@ export interface CameraEvent { kind: EventKind; at: number; ringId?: string; sna
   /** How it was heard: instant push, or the event-history poll (lags until Ring closes the event). */
   via?: "push" | "active" | "history" }
 export interface CameraHealth { model?: string; battery?: number | null; wifi?: number | null; wired?: boolean }
+export interface Description { tags: string[]; names: string[]; description: string | null }
 export interface CameraSource {
   id: string;
   name: string;
@@ -13,5 +14,7 @@ export interface CameraSource {
   record(file: string, seconds: number): Promise<void>;
   health(): Promise<CameraHealth>;
   /** Rings/motion the camera's own service logged after `since` (for visits missed while the recorder was off). */
+  /** The camera service's own analysis of a visit (null until it's ready). */
+  describe?(kind: EventKind, at: number): Promise<Description | null>;
   pastEvents?(since: number): Promise<{ kind: EventKind; at: number }[]>;
 }

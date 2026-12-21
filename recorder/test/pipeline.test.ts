@@ -129,6 +129,22 @@ describe('pipeline', () => {
   });
 });
 
+describe('enrich', () => {
+  it('keeps asking until the description arrives, merges tags, stops after', async () => {
+    const rec = new Recorder(store, new Pusher(store, async () => ({ statusCode: 201 }), () => {}), { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, describeAt: [10, 60, 120, 400] });
+    const at = Date.now();
+    await store.createEvent('v1', { kind: 'motion', at, camera: 'Front Door', cameraId: 'c1', status: 'ready', tags: ['person'] });
+    const answers: any[] = [null, { tags: ['package'], names: [], description: null }, { tags: ['package'], names: ['Alex'], description: 'Alex leaves a box.' }, 'never'];
+    let calls = 0;
+    const cam: any = { id: 'c1', name: 'Front Door', describe: async () => answers[calls++] };
+    rec.enrich(cam, 'v1', 'motion', at);
+    await new Promise((r) => setTimeout(r, 700));
+    expect(calls).toBe(3);
+    const e = await store.getEvent('v1');
+    expect(e).toMatchObject({ tags: ['person', 'package'], names: ['Alex'], description: 'Alex leaves a box.' });
+  });
+});
+
 describe('backfill', () => {
   it('adds "missed" rows only for visits between the last heartbeat and this start, once', async () => {
     const rec = new Recorder(store, new Pusher(store, async () => ({ statusCode: 201 }), () => {}), { tmpDir: join(tmpdir(), 'porch-test'), log: () => {} });

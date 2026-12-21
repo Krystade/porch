@@ -7,7 +7,9 @@ import type { Store, EventDoc } from './store.ts';
 import type { Pusher } from './push.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 
-export interface RecorderOptions { clipSeconds?: number; tmpDir: string; appUrl?: string; log?: (m: string) => void; now?: () => number;
+export interface RecorderOptions {
+  /** Delays (ms after the visit started) at which to fetch the camera service's analysis. */
+  describeAt?: number[]; clipSeconds?: number; tmpDir: string; appUrl?: string; log?: (m: string) => void; now?: () => number;
   /** Called with the bytes each finished event added to Storage (the budget check runs off it). */
   onSaved?: (bytes: number) => void }
 
@@ -46,10 +48,30 @@ export class Recorder {
       const doc = { kind: e.kind, at: e.at, camera: cam.name, cameraId: cam.id, status: 'missed' as const, tags: [] };
       await this.store.createEvent(id, doc);
       have.push(doc);
+      this.enrich(cam, id, e.kind, e.at);
       n++;
     }
     if (n) this.log(`backfill: ${n} visit(s) on ${cam.name} while the recorder was off`);
     return n;
+  }
+
+  /** Copies the camera service's analysis (labels, names, description) onto the event once it's ready. */
+  enrich(cam: CameraSource, id: string, kind: 'ring' | 'motion', at: number) {
+    if (!cam.describe) return;
+    const delays = this.o.describeAt ?? [45_000, 90_000, 180_000, 360_000];
+    let i = 0;
+    const attempt = async () => {
+      const d = await cam.describe!(kind, at).catch(() => null);
+      if (d && (d.description || d.names.length || d.tags.length)) {
+        const ev = await this.store.getEvent(id);
+        if (!ev) return;
+        const tags = [...new Set([...(ev.tags ?? []), ...d.tags])];
+        await this.store.updateEvent(id, { tags, names: d.names, description: d.description });
+        if (d.description || i >= delays.length - 1) return;   // labels can come before the sentence: keep trying for it
+      }
+      if (++i < delays.length) setTimeout(attempt, Math.max(0, at + delays[i] - this.now())).unref?.();
+    };
+    setTimeout(attempt, Math.max(0, at + delays[0] - this.now())).unref?.();
   }
 
   attach(cam: CameraSource) {
@@ -67,6 +89,7 @@ export class Recorder {
     const tags = new Set<string>(e.person ? ['person'] : []);
     const doc: EventDoc = { kind: e.kind, at: e.at, camera: cam.name, cameraId: cam.id, status: 'recording', tags: [...tags] };
     await this.store.createEvent(id, doc);
+    this.enrich(cam, id, e.kind, e.at);
     this.log(`${e.kind} on ${cam.name}: event ${id}${e.via ? ` via ${e.via}, ${((Date.now() - e.at) / 1000).toFixed(0)} s after it started` : ""}`);
     const a: Active = { id, kind: e.kind, endsAt: this.now() + this.clipSeconds * 1000, tags, done: Promise.resolve() };
     this.active.set(cam.id, a);
