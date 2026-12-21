@@ -1,11 +1,30 @@
 rules_version = '2';
 // Porch: only household members (members/{uid} exists, created by the PC with the Admin SDK) can read anything.
 // Clients never write events, status or members; each member writes only their own push devices.
+// In production every phone signs in to one shared household account, so "their own" means the household's.
 service cloud.firestore {
   match /databases/{db}/documents {
     function signedIn() { return request.auth != null; }
     function member() { return signedIn() && exists(/databases/$(db)/documents/members/$(request.auth.uid)); }
     function self(uid) { return member() && request.auth.uid == uid; }
+
+    // The PC POSTs every alert to this endpoint from the home network, so only real push services are allowed:
+    // Apple (*.push.apple.com), Google FCM, Mozilla, Windows WNS. Keys are base64url and size-capped.
+    function pushHost(url) {
+      return url.matches('https://([a-z0-9-]+[.])*push[.]apple[.]com/[^@ ]*')
+        || url.matches('https://fcm[.]googleapis[.]com/[^@ ]*')
+        || url.matches('https://updates[.]push[.]services[.]mozilla[.]com/[^@ ]*')
+        || url.matches('https://[a-z0-9-]+[.]notify[.]windows[.]com/[^@ ]*');
+    }
+    function b64(s, max) { return s is string && s.size() > 0 && s.size() <= max && s.matches('[A-Za-z0-9_=-]+'); }
+    function validSubscription(s) {
+      return s is map && s.keys().hasOnly(['endpoint', 'keys'])
+        && s.endpoint is string && s.endpoint.size() <= 1024 && pushHost(s.endpoint)
+        && s['keys'] is map && s['keys'].keys().hasOnly(['p256dh', 'auth'])
+        && b64(s['keys'].p256dh, 128) && b64(s['keys'].auth, 64);
+    }
+    // The PC trusts a live offer's 'at' for staleness and cleanup, so it must be within a minute of server time.
+    function nearNow(t) { return t is int && t > request.time.toMillis() - 60000 && t < request.time.toMillis() + 60000; }
 
     match /members/{uid} {
       allow read: if member();
@@ -19,10 +38,16 @@ service cloud.firestore {
           && request.resource.data.get('summary', false) is bool
           && request.resource.data.rings is bool
           && request.resource.data.motion is bool
-          && request.resource.data.subscription is map
-          && request.resource.data.subscription.endpoint is string
-          && request.resource.data.subscription.endpoint.matches('https://.*');
+          && validSubscription(request.resource.data.subscription)
+          && request.resource.data.get('ua', '') is string && request.resource.data.get('ua', '').size() <= 200
+          && request.resource.data.get('updatedAt', 0) is int;
       }
+    }
+    // Keeping is capped by the PC's kept budget (status/storage, written only by the PC), as the Keep button shows.
+    function keptRoomFor(bytes) {
+      return !exists(/databases/$(db)/documents/status/storage)
+        || get(/databases/$(db)/documents/status/storage).data.keptBytes + bytes
+           <= get(/databases/$(db)/documents/status/storage).data.keptLimitBytes;
     }
     // Members may only keep/unkeep a clip (it is then never auto-deleted). Everything else about an event is the PC's.
     match /events/{id} {
@@ -30,7 +55,9 @@ service cloud.firestore {
       allow update: if member()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kept', 'keptBy', 'keptAt'])
         && request.resource.data.kept is bool
-        && (request.resource.data.kept == false || (request.resource.data.keptBy == request.auth.uid && request.resource.data.keptAt is int));
+        && (request.resource.data.kept == false
+            || (request.resource.data.keptBy == request.auth.uid && request.resource.data.keptAt is int
+                && (resource.data.get('kept', false) == true || keptRoomFor(resource.data.get('bytes', 0)))));
       allow create, delete: if false;
     }
     // Live view signalling: a member posts a WebRTC offer; the PC (admin) answers. A member may only end their own.
@@ -41,7 +68,8 @@ service cloud.firestore {
         && request.resource.data.by == request.auth.uid
         && request.resource.data.state == 'offer'
         && request.resource.data.offer is string && request.resource.data.offer.size() < 20000
-        && request.resource.data.at is int;
+        && nearNow(request.resource.data.at)
+        && request.resource.data.get('cameraId', '') is string && request.resource.data.get('cameraId', '').size() <= 128;
       allow update: if member() && resource.data.by == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['state'])
         && request.resource.data.state == 'end';
@@ -51,10 +79,11 @@ service cloud.firestore {
     match /status/{id} {
       allow read: if member();
       // The household mode is the one status members set: home / away / disarmed.
-      allow write: if id == 'mode' && member()
+      allow create, update: if id == 'mode' && member()
         && request.resource.data.keys().hasOnly(['mode', 'by', 'at'])
         && request.resource.data.mode in ['home', 'away', 'disarmed']
         && request.resource.data.by == request.auth.uid && request.resource.data.at is int;
+      allow delete: if false;
     }
   }
 }
