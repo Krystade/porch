@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { signOut } from 'firebase/auth';
 import { auth } from './firebase';
-import { loadPrefs, pushSupport, savePrefs, type Prefs } from './push';
+import { loadPrefs, pushSupport, savePrefs, NO_PREFS, type Prefs } from './push';
 import { recorderState } from './Activity';
 import { useNow, useStorageStatus, fmtBytes } from './data';
 import { ago } from './time';
@@ -13,7 +13,7 @@ export function Settings({ uid, status }: { uid: string; member: { name: string;
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { loadPrefs(uid).then(setPrefs).catch(() => setPrefs({ rings: false, motion: false })); }, [uid]);
+  useEffect(() => { loadPrefs(uid).then(setPrefs).catch(() => setPrefs(NO_PREFS)); }, [uid]);
 
   async function toggle(k: keyof Prefs) {
     if (!prefs || busy) return;
@@ -35,6 +35,8 @@ export function Settings({ uid, status }: { uid: string; member: { name: string;
         {support === 'unsupported' && <div className="note">This browser can't get alerts.</div>}
         <Switch label="Rings" sub="Someone pressed the doorbell" on={!!prefs?.rings} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('rings')} />
         <Switch label="Motion" sub="Anything moving at the door" on={!!prefs?.motion} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('motion')} />
+        <Switch label="Packages" sub="Delivered, and still out there 2 h later" on={!!prefs?.packages} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('packages')} />
+        <Switch label="Daily summary" sub="Today at the door, at 9 PM" on={!!prefs?.summary} disabled={support !== 'ok' || !prefs || busy} onClick={() => toggle('summary')} />
       </div>
       {err && <p className="msg">{err}</p>}
       <div className="glabel">Recorder (the home PC)</div>

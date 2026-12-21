@@ -145,6 +145,27 @@ describe('enrich', () => {
   });
 });
 
+describe('packages and summary', () => {
+  it('a package label pushes "delivered" to package phones only, then "still there?" when nobody came by', async () => {
+    await store.db.doc('members/u1/devices/p').set({ subscription: { endpoint: 'https://push/pk', keys: { p256dh: 'x', auth: 'y' } }, rings: true, motion: false, packages: true });
+    await store.db.doc('members/u1/devices/r').set({ subscription: { endpoint: 'https://push/r', keys: { p256dh: 'x', auth: 'y' } }, rings: true, motion: true });
+    const got: string[] = [];
+    const rec = new Recorder(store, new Pusher(store, async (sub, body) => { got.push(`${sub.endpoint} ${JSON.parse(body).title}`); return { statusCode: 201 }; }, () => {}),
+      { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, describeAt: [0], packageCheckMs: 300 });
+    const at = Date.now() - 120_000;
+    await store.createEvent('pk1', { kind: 'motion', at, camera: 'Front Door', cameraId: 'c1', status: 'ready', tags: [] });
+    rec.enrich({ id: 'c1', name: 'Front Door', describe: async () => ({ tags: ['person', 'package'], names: [], description: 'A courier leaves a box.' }) } as any, 'pk1', 'motion', at);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(got).toEqual(['https://push/pk Package delivered', 'https://push/pk Package still at the door?']);
+  });
+  it('summary text', async () => {
+    const { summaryText } = await import('../src/summary.ts');
+    const e = (kind: 'ring' | 'motion', tags: string[] = [], names: string[] = []) => ({ kind, at: 0, camera: '', cameraId: '', status: 'ready' as const, tags, names });
+    expect(summaryText([])).toBeNull();
+    expect(summaryText([e('ring'), e('ring', ['package']), e('motion', [], ['Sam'])])).toBe('2 rings · 1 motion · 1 package — Sam');
+  });
+});
+
 describe('backfill', () => {
   it('adds "missed" rows only for visits between the last heartbeat and this start, once', async () => {
     const rec = new Recorder(store, new Pusher(store, async () => ({ statusCode: 201 }), () => {}), { tmpDir: join(tmpdir(), 'porch-test'), log: () => {} });

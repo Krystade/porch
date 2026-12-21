@@ -73,6 +73,16 @@ describe('firestore', () => {
   });
 });
 
+describe('alert switches', () => {
+  it('packages/summary are optional booleans on a device, nothing else new', async () => {
+    const db = as('alice').firestore();
+    await assertSucceeds(setDoc(doc(db, 'members/alice/devices/d9'), { subscription: sub, rings: true, motion: false, packages: true, summary: false }));
+    await assertSucceeds(setDoc(doc(db, 'members/alice/devices/d8'), { subscription: sub, rings: true, motion: false }));
+    await assertFails(setDoc(doc(db, 'members/alice/devices/d7'), { subscription: sub, rings: true, motion: false, packages: 'yes' }));
+    await assertFails(setDoc(doc(db, 'members/alice/devices/d6'), { subscription: sub, rings: true, motion: false, everything: true }));
+  });
+});
+
 describe('live view signalling', () => {
   const offer = { by: 'alice', offer: 'v=0', at: 5, state: 'offer' };
   it('a member posts an offer, reads it back and ends it', async () => {

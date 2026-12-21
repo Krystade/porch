@@ -2,7 +2,11 @@
 import webpush from 'web-push';
 import type { Device, Store } from './store.ts';
 
-export interface PushPayload { title: string; body: string; url: string; tag: string; kind: 'ring' | 'motion' }
+export type PushKind = 'ring' | 'motion' | 'package' | 'summary';
+export interface PushPayload { title: string; body: string; url: string; tag: string; kind: PushKind }
+const WANTS: Record<PushKind, (d: Device) => boolean> = {
+  ring: (d) => d.rings, motion: (d) => d.motion, package: (d) => !!d.packages, summary: (d) => !!d.summary,
+};
 export type SendFn = (sub: Device['subscription'], body: string) => Promise<{ statusCode: number }>;
 
 export function vapidSender(keys: { publicKey: string; privateKey: string; subject: string }): SendFn {
@@ -14,7 +18,7 @@ export class Pusher {
   constructor(private store: Store, private send: SendFn, private log: (m: string) => void = () => {}) {}
   /** Sends to every device whose owner wants this kind. Returns how many were sent. */
   async notify(p: PushPayload): Promise<number> {
-    const devices = (await this.store.devices()).filter((d) => (p.kind === 'ring' ? d.rings : d.motion));
+    const devices = (await this.store.devices()).filter(WANTS[p.kind]);
     let sent = 0;
     await Promise.all(devices.map(async (d) => {
       try { await this.send(d.subscription, JSON.stringify(p)); sent++; }

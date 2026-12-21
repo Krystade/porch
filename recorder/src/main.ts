@@ -6,6 +6,7 @@ import { Pusher, vapidSender } from './push.ts';
 import { Recorder, eventId } from './pipeline.ts';
 import { ringDoorbells } from './ring.ts';
 import { serveLive } from './live.ts';
+import { scheduleSummary } from './summary.ts';
 import type { CameraSource } from './camera.ts';
 
 const log = (m: string) => { const line = `${new Date().toISOString()} ${m}`; console.log(line); try { appendFileSync(paths.log, line + '\n'); } catch {} };
@@ -40,6 +41,7 @@ async function main() {
   await beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`));   // past this point nothing may throw: a retry would attach twice
   setInterval(() => beat(cams).catch((e) => log(`heartbeat failed: ${e.message}`)), 60_000);
   serveLive(store.db, cams, log);
+  scheduleSummary(store, pusher, cfg.appUrl ?? '', log);
   // Visits from the last day that never got Ring's analysis (recorder restarted before it arrived).
   const recent = await store.eventsBetween(startedAt - 86_400_000, startedAt).catch(() => []);
   for (const e of recent) {

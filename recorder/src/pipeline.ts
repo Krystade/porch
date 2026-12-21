@@ -8,6 +8,7 @@ import type { Pusher } from './push.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 
 export interface RecorderOptions {
+  packageCheckMs?: number;
   /** Delays (ms after the visit started) at which to fetch the camera service's analysis. */
   describeAt?: number[]; clipSeconds?: number; tmpDir: string; appUrl?: string; log?: (m: string) => void; now?: () => number;
   /** Called with the bytes each finished event added to Storage (the budget check runs off it). */
@@ -21,7 +22,7 @@ export function eventId(at: number, camId: string): string {
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}${p(d.getUTCMilliseconds(), 3)}-${camId}`;
 }
 
-const timeLabel = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' });
+const timeLabel = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 export class Recorder {
   private active = new Map<string, Active>();
@@ -67,11 +68,25 @@ export class Recorder {
         if (!ev) return;
         const tags = [...new Set([...(ev.tags ?? []), ...d.tags])];
         await this.store.updateEvent(id, { tags, names: d.names, description: d.description });
+        if (tags.includes('package') && !(ev.tags ?? []).includes('package') && ev.status !== 'missed') this.packageArrived(cam, id, at, d.description);
         if (d.description || i >= delays.length - 1) return;   // labels can come before the sentence: keep trying for it
       }
       if (++i < delays.length) setTimeout(attempt, Math.max(0, at + delays[i] - this.now())).unref?.();
     };
     setTimeout(attempt, Math.max(0, at + delays[0] - this.now())).unref?.();
+  }
+
+  /** "Package delivered", then "still at the door" after `packageCheckMs` unless a person was at the door since. */
+  private packageArrived(cam: CameraSource, id: string, at: number, description: string | null) {
+    const url = `${this.o.appUrl ?? ''}?e=${id}`;
+    this.pusher.notify({ kind: 'package', title: 'Package delivered', body: description ?? `At ${cam.name}, ${clockOf(at)}`, url, tag: `pkg-${id}` })
+      .catch((e) => this.log(`package push failed: ${e.message}`));
+    setTimeout(async () => {
+      const since = await this.store.eventsBetween(at + 60_000, this.now()).catch(() => null);
+      if (!since || since.some((e) => e.cameraId === cam.id && (e.tags ?? []).includes('person'))) return;
+      await this.pusher.notify({ kind: 'package', title: 'Package still at the door?', body: `Delivered ${clockOf(at)} and nobody's been to the door since.`, url, tag: `pkg-${id}` })
+        .catch(() => {});
+    }, this.o.packageCheckMs ?? 2 * 3600_000).unref?.();
   }
 
   attach(cam: CameraSource) {
@@ -152,3 +167,5 @@ export class Recorder {
     }
   }
 }
+
+export const clockOf = (t: number) => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });

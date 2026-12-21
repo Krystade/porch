@@ -3,7 +3,8 @@ import { deleteDoc, doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { VAPID_PUBLIC_KEY } from './config';
 
-export interface Prefs { rings: boolean; motion: boolean }
+export interface Prefs { rings: boolean; motion: boolean; packages: boolean; summary: boolean }
+export const NO_PREFS: Prefs = { rings: false, motion: false, packages: false, summary: false };
 
 export function pushSupport(): 'ok' | 'home-screen' | 'unsupported' {
   const ios = /iPhone|iPad/.test(navigator.userAgent);
@@ -29,16 +30,18 @@ async function currentSub() {
 }
 
 export async function loadPrefs(uid: string): Promise<Prefs> {
-  if (pushSupport() !== 'ok' || Notification.permission !== 'granted') return { rings: false, motion: false };
+  if (pushSupport() !== 'ok' || Notification.permission !== 'granted') return NO_PREFS;
   const sub = await currentSub();
-  if (!sub) return { rings: false, motion: false };
+  if (!sub) return NO_PREFS;
   const d = await getDoc(doc(db, 'members', uid, 'devices', await deviceId(sub.endpoint)));
-  return d.exists() ? { rings: !!d.data().rings, motion: !!d.data().motion } : { rings: false, motion: false };
+  if (!d.exists()) return NO_PREFS;
+  const x = d.data();
+  return { rings: !!x.rings, motion: !!x.motion, packages: !!x.packages, summary: !!x.summary };
 }
 
 /** Saves the switches; asks for permission and subscribes the first time one turns on. Must run from a tap (iOS). */
 export async function savePrefs(uid: string, p: Prefs): Promise<Prefs> {
-  if (!p.rings && !p.motion) {
+  if (!p.rings && !p.motion && !p.packages && !p.summary) {
     const sub = await currentSub();
     if (sub) { await deleteDoc(doc(db, 'members', uid, 'devices', await deviceId(sub.endpoint))); await sub.unsubscribe(); }
     return p;
@@ -48,7 +51,7 @@ export async function savePrefs(uid: string, p: Prefs): Promise<Prefs> {
   const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64url(VAPID_PUBLIC_KEY) }));
   const j = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
   await setDoc(doc(db, 'members', uid, 'devices', await deviceId(j.endpoint)), {
-    subscription: { endpoint: j.endpoint, keys: { p256dh: j.keys.p256dh, auth: j.keys.auth } }, rings: p.rings, motion: p.motion,
+    subscription: { endpoint: j.endpoint, keys: { p256dh: j.keys.p256dh, auth: j.keys.auth } }, rings: p.rings, motion: p.motion, packages: p.packages, summary: p.summary,
     ua: navigator.userAgent.slice(0, 120), updatedAt: Date.now(),
   });
   return p;
