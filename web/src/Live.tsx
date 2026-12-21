@@ -5,7 +5,7 @@ import { afterPress, eventAt, ringAgo } from './talk';
 import { useFileUrl, useNow } from './data';
 import { recorderState } from './Activity';
 import { clock, weekday } from './time';
-import { HIDDEN_END_MS, LiveController, pickIce, type Signal } from './liveSession';
+import { LiveController, pickIce, type Signal } from './liveSession';
 import type { RecorderStatus } from './types';
 
 const STILL_MS = Number(new URLSearchParams(location.search).get('still') ?? 5 * 60_000);
@@ -24,15 +24,11 @@ export function useLiveController() {
     standalone: standalone(),
   }, STILL_MS), []);
   useEffect(() => {
-    let t: ReturnType<typeof setTimeout> | undefined;
-    const vis = () => {
-      clearTimeout(t);
-      if (document.visibilityState === 'hidden') t = setTimeout(() => ctl.pause('hidden'), HIDDEN_END_MS);
-    };
+    const vis = () => ctl.visibility(document.visibilityState === 'hidden');
     const hide = () => ctl.pause('pagehide');
     document.addEventListener('visibilitychange', vis);
     addEventListener('pagehide', hide);
-    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', vis); removeEventListener('pagehide', hide); ctl.stop('signout'); };
+    return () => { ctl.visibility(false); document.removeEventListener('visibilitychange', vis); removeEventListener('pagehide', hide); ctl.stop('signout'); };
   }, [ctl]);
   return ctl;
 }
@@ -99,10 +95,12 @@ export function Live({ ctl, status, eventId, autoStart, onSeeRing }: {
     ctl.onEnd = () => { mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; setTalking(false); setTalkErr(null); };
     return () => { ctl.onEnd = () => { mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; }; };
   }, [ctl]);
-  const started = useRef(false);
-  useEffect(() => { if (autoStart && !started.current && !ctl.active) { started.current = true; ctl.start(); } }, [autoStart, ctl]);
+  // Once per app launch (the controller remembers), so coming back to this tab after the call ended doesn't ring Ring again.
+  useEffect(() => { if (autoStart) ctl.autoStart(); }, [autoStart, ctl]);
+  // "Still watching?" is only shown here: its clock runs only while this view is on screen.
+  useEffect(() => { ctl.setViewing(true); return () => ctl.setViewing(false); }, [ctl]);
 
-  // Show the stream; tell the session when a decoded frame is actually on screen.
+  // Show the stream; tell the session when a frame is on screen (it also finds the first frame from getStats on any tab).
   const stream = ctl.stream;
   useEffect(() => {
     const v = videoRef.current;

@@ -198,6 +198,37 @@ test('a ring alert (?live=1) opens Live already connecting, and drops the flag s
   await expect(page.getByTestId('live-frame')).toHaveCount(0);
 });
 
+test('a ring alert dials once: after Stop, Activity and back to Live does not call Ring again', async ({ page }) => {
+  // A stand-in peer connection that counts how often Live dials and never finishes its offer (so nothing is written).
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown> & { __pcs: number };
+    w.__pcs = 0;
+    w.RTCPeerConnection = class {
+      iceGatheringState = 'new'; connectionState = 'new'; localDescription = null; remoteDescription = null;
+      constructor() { w.__pcs++; }
+      addTransceiver() { return { sender: { replaceTrack: async () => {} } }; }
+      createOffer() { return new Promise(() => {}); }
+      getStats() { return Promise.resolve(new Map()); }
+      close() {}
+    };
+    if (typeof MediaStream === 'undefined') w.MediaStream = class { addTrack() {} getTracks() { return []; } };
+  });
+  await login(page);
+  await expect(page.getByTestId('event-row').first()).toBeVisible();
+  await page.goto('./?e=x&live=1');
+  await expect(page.getByTestId('live-frame')).toContainText('Connecting to');
+  expect(await page.evaluate(() => (window as unknown as { __pcs: number }).__pcs)).toBe(1);
+  await page.getByTestId('live-stop').click();
+  await expect(page.getByTestId('live-start')).toBeVisible();
+  await page.getByRole('button', { name: 'Activity', exact: true }).click();
+  await expect(page.getByTestId('live-frame')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Live' }).last().click();
+  await expect(page.getByTestId('live-start')).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => (window as unknown as { __pcs: number }).__pcs)).toBe(1);
+  await expect(page.getByTestId('live-frame')).not.toContainText('Connecting to');
+});
+
 test('heard: a ring shows what was said, search finds words and knocks, a knock is labelled', async ({ page }) => {
   await login(page);
   await page.getByTestId('event-row').nth(2).click();

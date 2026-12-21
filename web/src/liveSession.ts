@@ -1,7 +1,8 @@
 // One live view session, kept by the app shell so it survives tab switches. No React or Firebase in here (they come in
 // through `LiveDeps`), so the state machine is unit-tested with fakes (live.test.ts).
-//   connecting (ICE gather, offer write ≤ 8 s, answer ≤ 20 s) → waiting (first frame ≤ 15 s) → live
+//   connecting (relay config ≤ 2 s, ICE gather 5–8 s, offer write ≤ 8 s, answer ≤ 20 s) → waiting (first frame ≤ 15 s) → live
 //   'disconnected' → reconnecting: one automatic redial, then an error.
+// The first frame is read from getStats (framesDecoded), so it works on any tab, not only while the Live view is on screen.
 export type LivePhase =
   | { s: 'idle' } | { s: 'connecting' } | { s: 'waiting' } | { s: 'reconnecting' } | { s: 'live' }
   | { s: 'ended'; why: string } | { s: 'error'; why: string };
@@ -18,7 +19,8 @@ export interface LiveDeps {
 }
 
 export const STUN: IceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
-export const OFFER_MS = 8_000, ANSWER_MS = 20_000, FRAME_MS = 15_000, GATHER_MS = 5_000, RECONNECT_GRACE_MS = 3_000;
+export const OFFER_MS = 8_000, ANSWER_MS = 20_000, FRAME_MS = 15_000, GATHER_MS = 5_000, GATHER_MAX_MS = 8_000, RECONNECT_GRACE_MS = 3_000;
+export const ICE_MS = 2_000, FRAME_POLL_MS = 250;
 export const STILL_GRACE_MS = 30_000, HIDDEN_END_MS = 30_000;
 export const MSG = {
   noRtc: "This browser can't do live view.",
@@ -66,6 +68,13 @@ export class LiveController {
   private t0 = 0;
   private marks: Record<string, number> = {};
   private turn = false;
+  private armed = false;                 // "still watching?" runs (from the first frame to the end of the session)
+  private stillLeft = 0;                 // ms until the question, while the Live view is off screen
+  private stillDue = 0;
+  private viewing = true;
+  private hiddenAt: number | null = null;
+  private hiddenT: Timer | undefined;
+  private autoStarted = false;
   onEnd: (() => void) | null = null;     // Talk closes its mic here
 
   constructor(private deps: LiveDeps, private stillMs = 5 * 60_000, private now = () => Date.now()) {}
@@ -83,13 +92,25 @@ export class LiveController {
     return this.dial();
   }
 
+  /** A ring alert dials by itself once per app launch, not every time the Live tab mounts again. */
+  autoStart() {
+    if (this.autoStarted || this.active) return;
+    this.autoStarted = true;
+    return this.start();
+  }
+
   private async dial() {
     const run = ++this.run;
     const stale = () => run !== this.run;
     if (typeof RTCPeerConnection === 'undefined') return this.fail('no-rtc', MSG.noRtc);
     if (this.phase.s !== 'reconnecting') this.set({ s: 'connecting' });
     let ice = STUN;
-    try { ice = await this.deps.iceServers(); } catch { /* STUN */ }
+    // The relay config is one Firestore read; a slow network must not hold up the dial (STUN still works on most networks).
+    let iceT: Timer | undefined;
+    try {
+      ice = await Promise.race([this.deps.iceServers(), new Promise<IceServer[]>((res) => { iceT = setTimeout(() => res(STUN), ICE_MS); })]);
+    } catch { /* STUN */ }
+    clearTimeout(iceT);
     if (stale()) return;
     this.turn = ice.some((s) => [s.urls].flat().some((u) => u.startsWith('turn')));
     const pc = this.deps.makePc({ iceServers: ice });
@@ -104,14 +125,7 @@ export class LiveController {
     try {
       await pc.setLocalDescription(await pc.createOffer());
       if (stale()) return;
-      // No trickle: wait for gathering (srflx / relay need a round trip) up to GATHER_MS, or until a relay shows up.
-      await new Promise<void>((res) => {
-        if (pc.iceGatheringState === 'complete') return res();
-        const t = setTimeout(res, GATHER_MS);
-        const done = () => { clearTimeout(t); res(); };
-        pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') done(); };
-        pc.onicecandidate = (e) => { if (!e.candidate) done(); };
-      });
+      await this.gather(pc);
       if (stale()) return;
       this.mark('gather');
       const offerT = this.after(OFFER_MS, () => { if (!stale()) this.fail('offer-timeout', MSG.offer); });
@@ -131,6 +145,7 @@ export class LiveController {
             if (stale()) return;
             if (this.phase.s === 'connecting') this.set({ s: 'waiting' });
             this.after(FRAME_MS, () => { if (!stale() && this.phase.s !== 'live') this.fail('no-video', MSG.frame); });
+            this.watchFrames(pc, stale);
           }).catch((e) => { if (!stale()) this.fail('error', (e as Error).message || MSG.ice); });
         }
         if (d.state === 'error') this.fail('pc-error', d.error ?? 'Live view failed.', false);
@@ -141,8 +156,66 @@ export class LiveController {
     }
   }
 
+  /**
+   * No trickle, so the offer carries every candidate it will ever have. Sent when gathering completes, or as soon as a
+   * relay candidate shows up (TURN set up), or at GATHER_MS if there is a candidate reachable from outside the home
+   * (srflx or relay). With neither by then it sends as soon as one arrives, or at GATHER_MAX_MS with what it has: host
+   * candidates still work on the home Wi-Fi.
+   */
+  private gather(pc: RTCPeerConnection) {
+    return new Promise<void>((res) => {
+      if (pc.iceGatheringState === 'complete') return res();
+      const seen = { srflx: 0, relay: 0 };
+      const outside = () => { const c = candTypes(pc.localDescription?.sdp); return seen.srflx + seen.relay + c.srflx + c.relay > 0; };
+      let t1: Timer | undefined, t2: Timer | undefined, late = false;
+      const done = () => { clearTimeout(t1); clearTimeout(t2); pc.onicegatheringstatechange = null; pc.onicecandidate = null; res(); };
+      t1 = setTimeout(() => { late = true; if (outside()) done(); }, GATHER_MS);
+      t2 = setTimeout(done, GATHER_MAX_MS);
+      pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') done(); };
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) return done();
+        const ty = e.candidate.type;
+        if (ty === 'srflx' || ty === 'prflx') { seen.srflx++; if (late) done(); }
+        if (ty === 'relay') { seen.relay++; if (this.turn || late) done(); }
+      };
+    });
+  }
+
+  /** Polls the receiver until a video frame has been decoded: that, not 'connected', is when it says LIVE. */
+  private watchFrames(pc: RTCPeerConnection, stale: () => boolean) {
+    const poll = () => {
+      if (stale() || this.phase.s === 'live') return;
+      pc.getStats().then((r) => {
+        if (stale()) return;
+        let n = 0;
+        r.forEach((s: { type?: string; kind?: string; mediaType?: string; framesDecoded?: number }) => {
+          if (s.type === 'inbound-rtp' && (s.kind ?? s.mediaType) === 'video') n += s.framesDecoded ?? 0;
+        });
+        if (n > 0) this.frame(); else this.after(FRAME_POLL_MS, poll);
+      }, () => { if (!stale()) this.after(FRAME_POLL_MS, poll); });
+    };
+    this.after(FRAME_POLL_MS, poll);
+  }
+
+  /** iOS freezes timers in a backgrounded home-screen app, so the time away is also checked when it comes back. */
+  visibility(hidden: boolean) {
+    clearTimeout(this.hiddenT);
+    if (hidden) {
+      this.hiddenAt ??= this.now();
+      this.hiddenT = setTimeout(() => this.pause('hidden'), HIDDEN_END_MS);
+      return;
+    }
+    const away = this.awayTooLong();
+    this.hiddenAt = null;
+    if (away) this.pause('hidden');
+  }
+  private awayTooLong() { return this.hiddenAt != null && this.now() - this.hiddenAt >= HIDDEN_END_MS; }
+
   private onState(pc: RTCPeerConnection, run: number) {
     if (run !== this.run) return;
+    // Back from a long freeze in the background: the dead connection reports 'failed' before (or after) the page says
+    // it's visible again. That's the background pause, not a reason to call Ring again.
+    if ((pc.connectionState === 'failed' || pc.connectionState === 'disconnected') && this.awayTooLong()) return this.pause('hidden');
     const st = pc.connectionState;
     if (st === 'connected') {
       this.mark('connected');
@@ -156,6 +229,7 @@ export class LiveController {
       // Often recovers by itself (Wi-Fi to cellular); if not within a few seconds, redial once.
       this.after(RECONNECT_GRACE_MS, () => {
         if (run !== this.run || pc.connectionState === 'connected') return;
+        if (this.awayTooLong()) return this.pause('hidden');
         if (this.reconnects < 1) this.redial(); else this.fail('lost', MSG.lost);
       });
     }
@@ -164,29 +238,52 @@ export class LiveController {
   private redial() {
     this.reconnects++;
     this.teardown(true);
+    this.onEnd?.();   // the new connection has no mic on it: Talk starts again off
     this.set({ s: 'reconnecting' });
     this.dial();
   }
 
-  /** The view calls this once a decoded frame is on screen. Only then does it say LIVE. */
+  /** A frame was decoded (getStats) or is on screen (the view). Only then does it say LIVE. */
   frame() {
     if (!(this.phase.s === 'waiting' || this.phase.s === 'connecting' || this.phase.s === 'reconnecting')) return;
     this.mark('frame');
     this.set({ s: 'live' });
-    if (this.stillUntil == null && !this.stillT) this.arm();
+    if (!this.armed) this.arm();
   }
 
-  /** Battery doorbell: every few minutes ask "still watching?", and hang up if nobody answers in 30 s. Armed once live. */
+  /**
+   * Battery doorbell: every few minutes ask "still watching?", and hang up if nobody answers in 30 s. Armed once live.
+   * The question is only shown on the Live view, so its clock stops while another tab is open and goes on when Live
+   * is back (a question that was up is asked again with the full 30 s).
+   */
   private arm() {
-    clearTimeout(this.stillT); clearTimeout(this.giveT);
-    this.stillUntil = null;
+    this.armed = true;
+    this.clearStill();
+    this.stillLeft = this.stillMs;
+    if (this.viewing) this.schedule();
+  }
+  private schedule() {
+    this.stillDue = this.now() + this.stillLeft;
     this.stillT = setTimeout(() => {
+      this.stillT = undefined;
       this.stillUntil = this.now() + STILL_GRACE_MS;
       this.emit();
       this.giveT = setTimeout(() => this.finish({ s: 'ended', why: MSG.still }, 'still'), STILL_GRACE_MS);
-    }, this.stillMs);
+    }, this.stillLeft);
   }
-  keep() { this.arm(); this.emit(); }
+  private clearStill() { clearTimeout(this.stillT); clearTimeout(this.giveT); this.stillT = this.giveT = undefined; this.stillUntil = null; }
+  keep() { if (this.armed) this.arm(); this.emit(); }
+
+  /** The Live view mounts (true) or another tab replaces it (false). */
+  setViewing(on: boolean) {
+    if (on === this.viewing) return;
+    this.viewing = on;
+    if (!this.armed) return;
+    if (on) { this.schedule(); return; }
+    this.stillLeft = this.stillUntil != null ? 0 : Math.max(0, this.stillDue - this.now());
+    this.clearStill();
+    this.emit();
+  }
 
   stop(reason = 'stop') { if (this.active) this.finish({ s: 'idle' }, reason); }
   /** Page went to the background for too long, or is going away. */
@@ -211,7 +308,7 @@ export class LiveController {
     const pc = this.pc, id = this.docId, wasLive = this.marks.frame != null;
     const stats = pc ? this.stats(pc) : Promise.resolve({});
     const local = candTypes(pc?.localDescription?.sdp), remote = candTypes(pc?.remoteDescription?.sdp);
-    clearTimeout(this.stillT); clearTimeout(this.giveT); this.stillT = undefined; this.stillUntil = null;
+    this.clearStill(); this.armed = false;
     this.teardown(tellPc);
     this.onEnd?.();
     this.set(p);
