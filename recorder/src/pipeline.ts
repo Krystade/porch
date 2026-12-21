@@ -48,7 +48,7 @@ export class Recorder {
     const tags = new Set<string>(e.person ? ['person'] : []);
     const doc: EventDoc = { kind: e.kind, at: e.at, camera: cam.name, cameraId: cam.id, status: 'recording', tags: [...tags] };
     await this.store.createEvent(id, doc);
-    this.log(`${e.kind} on ${cam.name}: event ${id}`);
+    this.log(`${e.kind} on ${cam.name}: event ${id}${e.via ? ` via ${e.via}, ${((Date.now() - e.at) / 1000).toFixed(0)} s after it started` : ""}`);
     const a: Active = { id, kind: e.kind, endsAt: this.now() + this.clipSeconds * 1000, tags, done: Promise.resolve() };
     this.active.set(cam.id, a);
     a.done = this.capture(cam, e, a).finally(() => { if (this.active.get(cam.id) === a) this.active.delete(cam.id); });

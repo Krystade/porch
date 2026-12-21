@@ -21,14 +21,14 @@ export class RingCameraSource implements CameraSource {
       if (!kind) return;
       const ding = n.data?.event?.ding;
       this.lastPush[kind] = Date.now();
-      cb({ kind, at: Date.now(), ringId: ding?.id, snapshotUuid: n.img?.snapshot_uuid,
+      cb({ kind, at: Date.now(), via: "push", ringId: ding?.id, snapshotUuid: n.img?.snapshot_uuid,
         person: ding?.detection_type === 'human' || ding?.subtype === 'human' });
     });
   }
   /** History poll fallback: fires only if no push of the same kind arrived in the last 60 s (push wins when it works). */
   fromHistory(kind: 'ring' | 'motion', at: number) {
     if (Date.now() - (this.lastPush[kind] ?? 0) < 60_000) return false;
-    for (const cb of this.listeners) cb({ kind, at, person: false });
+    for (const cb of this.listeners) cb({ kind, at, person: false, via: "history" });
     return true;
   }
   async snapshot(e?: CameraEvent) {
