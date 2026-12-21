@@ -134,3 +134,17 @@ describe('storage', () => {
     await assertFails(uploadBytes(ref(as('alice').storage(), 'other/x.bin'), new Uint8Array([1])));
   });
 });
+
+describe('household mode', () => {
+  it('a member sets home/away/off signed as themselves; nothing else in status is writable; strangers cannot', async () => {
+    const db = as('alice').firestore();
+    await assertSucceeds(setDoc(doc(db, 'status/mode'), { mode: 'home', by: 'alice', at: 5 }));
+    await assertSucceeds(setDoc(doc(db, 'status/mode'), { mode: 'disarmed', by: 'alice', at: 6 }));
+    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'party', by: 'alice', at: 7 }));
+    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'away', by: 'bob', at: 7 }));
+    await assertFails(setDoc(doc(db, 'status/mode'), { mode: 'away', by: 'alice', at: 7, x: 1 }));
+    await assertFails(setDoc(doc(db, 'status/recorder'), { at: 9 }));
+    await assertFails(setDoc(doc(as('mallory').firestore(), 'status/mode'), { mode: 'away', by: 'mallory', at: 7 }));
+    await assertSucceeds(getDoc(doc(as('bob').firestore(), 'status/mode')));
+  });
+});

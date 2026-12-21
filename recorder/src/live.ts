@@ -16,7 +16,7 @@ export interface LiveSession {
 }
 export interface LiveCamera { id: string; name: string; liveCall(): Promise<LiveSession> }
 
-const MAX_MS = 5 * 60_000;          // a viewer gets 5 min, then taps again (Ring's own app caps live view too)
+const MAX_MS = 30 * 60_000;         // Ring Pro's Extended Live View is 30 min; the phone asks "still watching?" every 5
 const IDLE_STOP_MS = 5_000;          // hang up Ring this long after the last viewer leaves
 const STUN = [{ urls: 'stun:stun.l.google.com:19302' }];
 
@@ -142,7 +142,7 @@ async function answer(id: string, ref: FirebaseFirestore.DocumentReference, offe
       log(`live ${id} ended: ${why}`);
     },
   };
-  const cap = setTimeout(() => viewer.end('5 minute limit'), MAX_MS);
+  const cap = setTimeout(() => viewer.end('30 minute limit'), MAX_MS);
   const stopWatch = ref.onSnapshot((s) => { if (!s.exists || s.data()?.state === 'end') viewer.end('closed on the phone'); }, () => {});
   pc.connectionStateChange.subscribe((s) => {
     if (s === 'connected') {

@@ -202,6 +202,27 @@ describe('smart alerts', () => {
   });
 });
 
+describe('modes', () => {
+  it('home: motion saved but no motion push, rings still push; off: motion not saved at all', async () => {
+    await store.db.doc('members/u1/devices/m').set({ subscription: { endpoint: 'https://push/m', keys: { p256dh: 'x', auth: 'y' } }, rings: true, motion: true });
+    const got: string[] = [];
+    let mode: 'home' | 'away' | 'disarmed' = 'home';
+    const cam: any = { id: 'c6', name: 'Front Door', onEvent: () => {}, snapshot: async () => null, health: async () => ({}), record: async () => {} };
+    const rec = new Recorder(store, new Pusher(store, async (sub, body) => { if (sub.endpoint === 'https://push/m') got.push(JSON.parse(body).title); return { statusCode: 201 }; }, () => {}),
+      { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, describeAt: [1e9], clipSeconds: 0, mode: () => mode });
+    const t = Date.now();
+    await (rec as any).handle(cam, { kind: 'motion', at: t });
+    await rec.idle();
+    await (rec as any).handle(cam, { kind: 'ring', at: t + 5000 });
+    await rec.idle();
+    mode = 'disarmed';
+    await (rec as any).handle(cam, { kind: 'motion', at: t + 9000 });
+    await rec.idle();
+    expect(got).toEqual(['Someone rang']);
+    expect((await events()).map((e) => e.kind).sort()).toEqual(['motion', 'ring']);
+  });
+});
+
 describe('packages and summary', () => {
   it('a package label pushes "delivered" to package phones only, then "still there?" when nobody came by', async () => {
     await store.db.doc('members/u1/devices/p').set({ subscription: { endpoint: 'https://push/pk', keys: { p256dh: 'x', auth: 'y' } }, rings: true, motion: false, packages: true });

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { collection, doc, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { collection, doc, onSnapshot, orderBy, query, setDoc, where } from 'firebase/firestore';
 import { getDownloadURL, ref } from 'firebase/storage';
-import { db, storage } from './firebase';
+import { auth, db, storage } from './firebase';
 import type { PorchEvent, RecorderStatus, StorageStatus } from './types';
 
 export function useDayEvents(start: number, end: number) {
@@ -49,3 +49,17 @@ export function useStorageStatus() {
 }
 
 export const fmtBytes = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+
+export type Mode = 'home' | 'away' | 'disarmed';
+export const MODES: { k: Mode; label: string; note: string }[] = [
+  { k: 'home', label: 'Home', note: 'Motion is saved but nobody gets a motion alert. Rings and packages still alert.' },
+  { k: 'away', label: 'Away', note: 'Every alert, as each phone has them set.' },
+  { k: 'disarmed', label: 'Off', note: 'Motion is ignored and not saved. Rings still alert and record.' },
+];
+/** The household mode (status/mode); Away when nobody has set one. */
+export function useMode(): [Mode | null, (m: Mode) => Promise<void>] {
+  const [m, setM] = useState<Mode | null>(null);
+  useEffect(() => onSnapshot(doc(db, 'status', 'mode'), (d) => setM((d.get('mode') as Mode) ?? 'away'), () => setM('away')), []);
+  const set = (mode: Mode) => setDoc(doc(db, 'status', 'mode'), { mode, by: auth.currentUser!.uid, at: Date.now() });
+  return [m, set];
+}

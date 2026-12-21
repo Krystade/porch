@@ -5,17 +5,20 @@ import { auth, db } from './firebase';
 type Phase = { s: 'idle' } | { s: 'connecting' } | { s: 'live' } | { s: 'ended'; why: string } | { s: 'error'; why: string };
 
 const STUN = [{ urls: 'stun:stun.l.google.com:19302' }];
+const STILL_MS = Number(new URLSearchParams(location.search).get('still') ?? 5 * 60_000);
 
 /** Live view through the home PC: we send a WebRTC offer via Firestore, the PC answers and forwards Ring's stream. */
 export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?: string }) {
   const [phase, setPhase] = useState<Phase>({ s: 'idle' });
   const [muted, setMuted] = useState(true);
   const [talking, setTalking] = useState(false);
+  const [still, setStill] = useState(false);
   const [talkErr, setTalkErr] = useState<string | null>(null);
   const audioTx = useRef<RTCRtpTransceiver | null>(null);
   const mic = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const stopRef = useRef<() => void>(() => {});
+  const keepRef = useRef<() => void>(() => {});
 
   useEffect(() => () => stopRef.current(), []);
 
@@ -33,9 +36,11 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
       if (v && v.srcObject !== stream) { v.srcObject = stream; v.play().catch(() => {}); }
     };
     let docId: string | null = null, unsub = () => {}, done = false;
+    let ask: ReturnType<typeof setTimeout> | undefined, give: ReturnType<typeof setTimeout> | undefined;
     const finish = (p: Phase, tellPc = true) => {
       if (done) return;
       done = true;
+      clearTimeout(ask); clearTimeout(give); setStill(false);
       unsub(); pc.close();
       mic.current?.getTracks().forEach((t) => t.stop()); mic.current = null; audioTx.current = null; setTalking(false);
       if (tellPc && docId) updateDoc(doc(db, 'live', docId), { state: 'end' }).catch(() => {});
@@ -43,6 +48,10 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
       setPhase(p);
     };
     stopRef.current = () => finish({ s: 'idle' });
+    // Battery doorbell: every 5 min ask "still watching?" and hang up if nobody answers in 30 s.
+    const arm = () => { clearTimeout(ask); ask = setTimeout(() => { setStill(true); give = setTimeout(() => finish({ s: 'ended', why: 'Stopped to save the doorbell battery.' }), 30_000); }, STILL_MS); };
+    keepRef.current = () => { clearTimeout(give); setStill(false); arm(); };
+    arm();
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') setPhase({ s: 'live' });
       if (pc.connectionState === 'failed') finish({ s: 'error', why: "Couldn't connect to the home PC from this network." });
@@ -67,7 +76,7 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
           await pc.setRemoteDescription({ type: 'answer', sdp: d.answer });
         }
         if (d.state === 'error') { clearTimeout(timeout); finish({ s: 'error', why: d.error ?? 'Live view failed.' }, false); }
-        if (d.state === 'ended') finish({ s: 'ended', why: d.reason === '5 minute limit' ? 'Live view stops after 5 minutes.' : 'Live view ended.' }, false);
+        if (d.state === 'ended') finish({ s: 'ended', why: d.reason === '30 minute limit' ? 'Live view stops after 30 minutes.' : 'Live view ended.' }, false);
       });
     } catch (e) {
       finish({ s: 'error', why: (e as Error).message });
@@ -102,6 +111,9 @@ export function Live({ cameraId, cameraName }: { cameraId?: string; cameraName?:
         <video ref={videoRef} playsInline autoPlay muted={muted} data-testid="live-video" className={phase.s === 'live' ? 'on' : ''} />
         {phase.s === 'connecting' && <div className="live-over"><span className="spin" /> Connecting to {cameraName ?? 'the door'}…</div>}
         {phase.s === 'live' && <span className="live-badge"><i />LIVE</span>}
+        {phase.s === 'live' && still && (
+          <div className="live-over still"><p>Still watching?</p><button className="btn primary" onClick={() => keepRef.current()} data-testid="live-keep">Keep watching</button></div>
+        )}
         {phase.s === 'live' && (
           <button className="live-sound" onClick={() => setMuted(!muted)} aria-label={muted ? 'Turn sound on' : 'Turn sound off'}>
             {muted ? 'Sound off' : 'Sound on'}

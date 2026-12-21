@@ -3,7 +3,7 @@ import { signOut } from 'firebase/auth';
 import { auth } from './firebase';
 import { loadPrefs, pushSupport, savePrefs, NO_PREFS, type Prefs } from './push';
 import { recorderState } from './Activity';
-import { useNow, useStorageStatus, fmtBytes } from './data';
+import { useNow, useStorageStatus, fmtBytes, useMode, MODES } from './data';
 import { ago } from './time';
 import type { RecorderStatus } from './types';
 
@@ -25,10 +25,18 @@ export function Settings({ uid, status }: { uid: string; member: { name: string;
   const rec = recorderState(status, now);
   const cam = status?.cameras?.[0];
   const st = useStorageStatus();
+  const [mode, setMode] = useMode();
 
   return (
     <div className="page">
       <h1 className="big">Settings</h1>
+      <div className="glabel">Mode · everyone</div>
+      <div className="modes" role="radiogroup" aria-label="Mode">
+        {MODES.map((m) => (
+          <button key={m.k} role="radio" aria-checked={mode === m.k} className={mode === m.k ? 'on' : ''} disabled={!mode} onClick={() => setMode(m.k).catch((e) => setErr(e.message))}>{m.label}</button>
+        ))}
+      </div>
+      <p className="modenote" data-testid="mode-note">{MODES.find((m) => m.k === mode)?.note ?? ' '}</p>
       <div className="glabel">Alerts on this phone</div>
       <div className="group">
         {support === 'home-screen' && <div className="note">Add Porch to your Home Screen first: Share button → Add to Home Screen, then open it from there.</div>}

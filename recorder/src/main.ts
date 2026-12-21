@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { loadConfig, paths } from './config.ts';
 import { Store } from './store.ts';
 import { Pusher, vapidSender } from './push.ts';
-import { Recorder, eventId } from './pipeline.ts';
+import { type Mode, Recorder, eventId } from './pipeline.ts';
 import { ringDoorbells } from './ring.ts';
 import { serveLive } from './live.ts';
 import { scheduleSummary } from './summary.ts';
@@ -27,7 +27,9 @@ async function main() {
   };
   // A full scan reads every event doc, so it runs every 6 h, or sooner when new clips push the running total past the cap.
   const onSaved = (b: number) => { rolling += b; if (rolling > budget.maxBytes) enforce(); };
-  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved });
+  let mode: Mode = 'away';
+  store.db.doc('status/mode').onSnapshot((d) => { const m = d.get('mode'); if (m && m !== mode) { mode = m; log(`mode: ${m}`); } }, (e) => log(`mode watch failed: ${e.message}`));
+  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode });
   const { cams } = await ringDoorbells(paths.ringToken, log);
   if (!cams.length) throw new Error('no doorbells on this Ring account (is the Shared User invite accepted?)');
   cams.forEach((c) => { rec.attach(c); log(`watching ${c.name} (${c.id})`); });

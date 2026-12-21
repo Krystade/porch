@@ -7,6 +7,7 @@ import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } f
 import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
 import { Search } from './Search';
+import { useMode } from './data';
 
 const kindName = (k: PorchEvent['kind']) => (k === 'ring' ? 'Ring' : 'Motion');
 const TAG_NAMES: Record<string, string> = { person: 'Person', package: 'Package', vehicle: 'Vehicle', animal: 'Animal' };
@@ -34,6 +35,7 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
   const rec = recorderState(status, now);
   const cam = status?.cameras?.[0];
   const [searching, setSearching] = useState(false);
+  const [mode] = useMode();
 
   // A push opened the app with ?e=<id>: jump to that event's day.
   useEffect(() => {
@@ -52,6 +54,8 @@ export function Activity({ status, onLive }: { status: RecorderStatus | null; on
             <div className="st" data-testid="recorder-state">
               <span className={`dot ${rec.online ? 'ok' : 'bad'}`} />
               {rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
+              {mode === 'home' && <span className="modechip">Home</span>}
+              {mode === 'disarmed' && <span className="modechip">Motion off</span>}
             </div>
           </div>
           <div className="acts">

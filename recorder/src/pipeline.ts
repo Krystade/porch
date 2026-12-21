@@ -7,7 +7,10 @@ import type { Store, EventDoc } from './store.ts';
 import type { Pusher } from './push.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 
+export type Mode = 'home' | 'away' | 'disarmed';
 export interface RecorderOptions {
+  /** Household mode (Ring's Modes): home = motion saved but silent; away = every alert; disarmed = motion ignored. */
+  mode?: () => Mode;
   mergeAlertsMs?: number;
   /** How long to wait for the camera service's own clip, and how often to look (ms). */
   cloudWaitMs?: number; cloudPollMs?: number;
@@ -107,6 +110,8 @@ export class Recorder {
     const cur = this.active.get(cam.id);
     if (cur && this.now() < cur.endsAt) return this.merge(cam, cur, e);
 
+    const mode = this.o.mode?.() ?? 'away';
+    if (e.kind === 'motion' && mode === 'disarmed') { this.log(`motion on ${cam.name} ignored (mode: off)`); return; }
     const id = eventId(e.at, cam.id);
     const tags = new Set<string>(e.person ? ['person'] : []);
     const doc: EventDoc = { kind: e.kind, at: e.at, camera: cam.name, cameraId: cam.id, status: 'recording', tags: [...tags] };
@@ -133,6 +138,7 @@ export class Recorder {
   /** Single-event alerts: a motion within 2 min of the last alert from this door is the same visit, so it stays quiet.
    * "People only" phones get motion only once a person is seen (now, or later from the camera service's labels). */
   private async push(kind: 'ring' | 'motion', id: string, camera: string, at: number, person = false) {
+    if (kind === 'motion' && (this.o.mode?.() ?? 'away') === 'home') { this.log(`push motion ${id}: quiet (mode: home)`); return; }
     const last = this.lastPush.get(camera) ?? 0;
     this.lastPush.set(camera, this.now());
     if (kind === 'motion' && this.now() - last < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push motion ${id}: merged with the alert ${Math.round((this.now() - last) / 1000)} s ago`); return; }
@@ -144,7 +150,7 @@ export class Recorder {
   }
 
   private pushPerson(id: string, camera: string, at: number, text: string | null) {
-    if (this.personPushed.has(id)) return;
+    if (this.personPushed.has(id) || (this.o.mode?.() ?? 'away') !== 'away') return;
     this.personPushed.add(id);
     this.pusher.notify({ kind: 'person', title: 'Person at the door', body: text ?? `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` })
       .catch((err) => this.log(`person push failed: ${(err as Error).message}`));

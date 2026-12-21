@@ -47,6 +47,13 @@ service cloud.firestore {
         && request.resource.data.state == 'end';
       allow delete: if false;
     }
-    match /status/{id} { allow read: if member(); allow write: if false; }
+    match /status/{id} {
+      allow read: if member();
+      // The household mode is the one status members set: home / away / disarmed.
+      allow write: if id == 'mode' && member()
+        && request.resource.data.keys().hasOnly(['mode', 'by', 'at'])
+        && request.resource.data.mode in ['home', 'away', 'disarmed']
+        && request.resource.data.by == request.auth.uid && request.resource.data.at is int;
+    }
   }
 }

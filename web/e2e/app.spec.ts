@@ -138,3 +138,19 @@ test('a saved clip has a share button; a recording one does not', async ({ page 
   await page.getByTestId('event-row').nth(1).click();
   await expect(page.getByTestId('share')).toBeVisible();
 });
+
+test('mode: picking Home in Settings shows on the Activity header and survives a reload', async ({ page }) => {
+  await login(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('radio', { name: 'Home' }).click();
+  await expect(page.getByTestId('mode-note')).toContainText('nobody gets a motion alert');
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('radio', { name: 'Home' })).toHaveAttribute('aria-checked', 'true');
+  await page.getByRole('button', { name: 'Activity' }).click();
+  await expect(page.getByTestId('recorder-state')).toContainText('Home');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('radio', { name: 'Away' }).click();
+  await page.getByRole('button', { name: 'Activity' }).click();
+  await expect(page.getByTestId('recorder-state')).not.toContainText('Home');
+});
