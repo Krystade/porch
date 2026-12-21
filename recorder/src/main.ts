@@ -10,7 +10,7 @@ import { serveLive } from './live.ts';
 import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
 import { listener } from './listen.ts';
-import { fileLog, guardProcess, rateLimited, singleInstance, startWithRetry } from './ops.ts';
+import { fileLog, guardProcess, optional, rateLimited, setupOrExit, singleInstance, startWithRetry } from './ops.ts';
 
 const log = fileLog(paths.log);
 guardProcess(log);
@@ -33,9 +33,12 @@ async function start(store: Store, cfg: Config) {
   if (!cfg.vapid) throw new Error('no VAPID keys: run npm -w recorder run vapid');
   const ring = await ringDoorbells(paths.ringToken, log, new RingLink(log));
   if (!ring.cams.length) { ring.api.disconnect(); throw new Error('no doorbells on this Ring account (is the Shared User invite accepted?)'); }
-  // From here on everything runs once per process: a retry would attach listeners twice, so nothing is rethrown.
-  try { await run(store, cfg, ring); }
-  catch (e) { log(`setup step failed (not retried): ${(e as Error).stack ?? e}`); }
+  // From here on everything runs once per process (a retry would attach listeners twice), so a failure exits instead and
+  // the task starts a fresh process: never a recorder that looks on but never reads Ring's event list.
+  await setupOrExit(() => run(store, cfg, ring), log, {
+    report: () => store.reportProblem({ ringOk: false, lastError: 'Recorder setup failed; restarting', lastErrorAt: Date.now() }),
+    finish: () => (stop ?? (async () => {}))(),
+  });
 }
 
 async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) {
@@ -76,12 +79,10 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
   await heartbeat();
   setInterval(heartbeat, 60_000);
   // live.ts reports a dead offer listener only through this log line; Live can't connect again until a restart.
-  serveLive(store.db, cams, (m) => {
-    if (/^live listener failed/.test(m)) { live.ok = false; live.failedAt = Date.now(); void heartbeat(); }
-    log(m);
-  });
-  scheduleSummary(store, pusher, cfg.appUrl ?? '', log);
-  scheduleSnaps(store, cams, log);
+  const liveFailed = () => { live.ok = false; live.failedAt = Date.now(); void heartbeat(); };
+  if (!await optional('live view', () => serveLive(store.db, cams, (m) => { if (/^live listener failed/.test(m)) liveFailed(); log(m); }), log)) liveFailed();
+  await optional('evening summary', () => scheduleSummary(store, pusher, cfg.appUrl ?? '', log), log);
+  await optional('hourly snaps', () => scheduleSnaps(store, cams, log), log);
   // Visits from the last day that never got Ring's analysis (recorder restarted before it arrived).
   const recent = await store.eventsBetween(startedAt - 86_400_000, startedAt).catch(() => []);
   for (const e of recent) {
@@ -94,7 +95,7 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
   watch(startedAt);
   await enforce();
   setInterval(enforce, 6 * 3600_000);
-  store.watchKept(budget.keptMaxBytes, log);
+  await optional('kept-clip cap', () => store.watchKept(budget.keptMaxBytes, log), log);
 }
 
 async function boot() {

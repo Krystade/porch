@@ -116,6 +116,26 @@ export async function startWithRetry(start: () => Promise<void>, log: Log, o: { 
   }
 }
 
+/** Runs what comes after Ring connects. That runs once per process (a retry would attach listeners twice), so a step that
+ * throws can't be retried in place, and carrying on would leave a recorder that the app shows as on but that never reads
+ * Ring's event list. Instead it logs why, says so in status/recorder (`report`), finishes any clip (`finish`) and exits
+ * non-zero: the OS frees the single-instance lock and the task's 5-minute trigger starts a fresh process. */
+export async function setupOrExit(setup: () => Promise<void>, log: Log, o: { report?: (e: unknown) => Promise<unknown>; finish?: () => Promise<unknown>; exit?: (code: number) => void } = {}) {
+  try { await setup(); }
+  catch (e) {
+    log(`setup failed, exiting so the task starts a fresh recorder: ${(e as Error)?.stack ?? e}`);
+    await Promise.allSettled([Promise.resolve().then(() => o.report?.(e)), Promise.resolve().then(() => o.finish?.())]);
+    (o.exit ?? ((c: number) => process.exit(c)))(1);
+  }
+}
+
+/** A step the door can be watched without (Live, the evening summary, snaps, storage trimming): a failure is logged and
+ * setup carries on, rather than costing visit detection. Says whether the step worked. */
+export async function optional(what: string, step: () => unknown, log: Log): Promise<boolean> {
+  try { await step(); return true; }
+  catch (e) { log(`${what} failed (the door is still watched): ${(e as Error)?.stack ?? e}`); return false; }
+}
+
 /** Retries a write that failed for a passing reason (network blip, Firestore busy). `stop` says which errors are final. */
 export async function retry<T>(f: () => Promise<T>, o: { delays?: number[]; stop?: (e: unknown) => boolean; wait?: (ms: number) => Promise<void> } = {}): Promise<T> {
   const delays = o.delays ?? [1000, 4000, 15_000];

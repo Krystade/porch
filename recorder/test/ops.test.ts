@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { fileLog, guardProcess, rateLimited, readSaved, retry, singleInstance, startWithRetry, writeAtomic } from '../src/ops.ts';
+import { fileLog, guardProcess, optional, rateLimited, readSaved, retry, setupOrExit, singleInstance, startWithRetry, writeAtomic } from '../src/ops.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'porch-ops-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -130,6 +130,33 @@ describe('startup retry', () => {
     await expect(retry(async () => { m++; throw Object.assign(new Error('exists'), { code: 6 }); }, { wait: async () => {}, stop: (e) => (e as { code: number }).code === 6 }))
       .rejects.toThrow('exists');
     expect(m).toBe(1);
+  });
+});
+
+describe('setup after Ring connects', () => {
+  it('a step that throws is not left half-up: it is logged and reported, clips are finished, and the process exits 1', async () => {
+    const got: string[] = [], order: string[] = [];
+    await setupOrExit(async () => { throw new Error('EPERM: mkdir clips'); }, (m) => got.push(m), {
+      report: async (e) => { order.push(`report:${(e as Error).message}`); },
+      finish: async () => { order.push('finish'); },
+      exit: (c) => order.push(`exit:${c}`),
+    });
+    expect(got[0]).toMatch(/^setup failed, exiting so the task starts a fresh recorder: Error: EPERM: mkdir clips/);
+    expect(order.at(-1)).toBe('exit:1');
+    expect(order.slice(0, 2).sort()).toEqual(['finish', 'report:EPERM: mkdir clips']);
+  });
+  it('still exits when reporting fails too (no network), and never exits after a setup that worked', async () => {
+    const exits: number[] = [];
+    await setupOrExit(async () => { throw new Error('x'); }, () => {}, { report: async () => { throw new Error('offline'); }, exit: (c) => exits.push(c) });
+    await setupOrExit(async () => {}, () => {}, { exit: (c) => exits.push(c) });
+    expect(exits).toEqual([1]);
+  });
+  it('an optional step (Live, summary, snaps) that throws is logged and setup carries on', async () => {
+    const got: string[] = [];
+    expect(await optional('live view', () => { throw new Error('listener'); }, (m) => got.push(m))).toBe(false);
+    expect(await optional('hourly snaps', async () => {}, (m) => got.push(m))).toBe(true);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatch(/^live view failed \(the door is still watched\): Error: listener/);
   });
 });
 
