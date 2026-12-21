@@ -4,6 +4,7 @@
 # - Starts it again if it ever stops: a repeating 5-minute trigger with "ignore new instance" relaunches it when it
 #   isn't running (Task Scheduler's restart-on-failure doesn't fire on a non-zero exit code), plus restart-on-failure.
 #   The recorder holds a single-instance lock, so an extra copy exits at once.
+# - Saves ffmpeg's full path in config.json first, so the task doesn't depend on this user's environment.
 # Run once, from an elevated PowerShell, after ring-login:
 #   powershell -ExecutionPolicy Bypass -File recorder\install-task.ps1
 $ErrorActionPreference = 'Stop'
@@ -12,6 +13,11 @@ $node = (Get-Command node).Source
 $tsx = Join-Path $dir '..\node_modules\tsx\dist\cli.mjs' | Resolve-Path
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $admin) { throw 'Run this from an elevated PowerShell: a task that runs without a logon (S4U) needs it.' }
+
+# Without a logon (S4U) the task may not get this user's LOCALAPPDATA or PATH, which is how winget's ffmpeg is found.
+# Find it now, as this user, and save the full path in .secrets\config.json (ffmpegPath reads it first).
+& $node $tsx (Join-Path $dir 'src\save-ffmpeg.ts')
+if ($LASTEXITCODE -ne 0) { throw 'ffmpeg not found: install it (winget install Gyan.FFmpeg) or set FFMPEG, then run this again.' }
 
 # conhost --headless: no console window, even if the task is ever switched to run only when signed in.
 $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `"$node`" `"$tsx`" src\main.ts" -WorkingDirectory $dir

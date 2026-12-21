@@ -20,6 +20,8 @@ export interface Config {
   /** Unkept clips are deleted oldest-first past this (default 3 GB); kept clips may use keptGB more (default 1 GB).
    * Together 4 GB: 1 GB under Firebase's 5 GB no-cost storage. */
   rollingGB?: number; keptGB?: number; maxDays?: number;
+  /** Full path to ffmpeg.exe, saved by install-task.ps1 (see ffmpegPath). */
+  ffmpeg?: string;
 }
 export function loadConfig(): Config {
   if (!existsSync(paths.config)) throw new Error(`missing ${paths.config}`);
