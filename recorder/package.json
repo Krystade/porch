@@ -7,6 +7,9 @@
     "ring-login": "tsx src/ring-login.ts",
     "push-probe": "tsx src/push-probe.ts",
     "phone-probe": "tsx src/phone-probe.ts",
+    "face-eval": "tsx src/face-eval.ts",
+    "face-enroll": "tsx src/face-enroll.ts",
+    "door-trial": "tsx src/door-trial.ts",
     "invite": "tsx src/invite.ts",
     "code": "tsx src/code.ts",
     "vapid": "tsx src/vapid.ts",
@@ -15,6 +18,7 @@
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",
+    "onnxruntime-node": "^1.31.1",
     "ring-client-api": "^15.0.1",
     "sherpa-onnx-node": "^2.0.4",
     "web-push": "^3.6.7"

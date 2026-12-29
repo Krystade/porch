@@ -13,6 +13,8 @@ export const paths = {
   probeToken: join(SECRETS, 'ring-probe-token.txt'),
   probeLog: join(SECRETS, 'push-probe.log'),
   phoneLog: join(SECRETS, 'phone-probe.log'),
+  residents: join(SECRETS, 'residents.json'),
+  doorLog: join(SECRETS, 'door-trial.log'),
   log: join(SECRETS, 'recorder.log'),
   tmp: join(ROOT, 'clips'),
 };
