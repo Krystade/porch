@@ -235,3 +235,28 @@ describe('storage caps', () => {
 });
 
 it('the test clip is real video (guards the Ring-clip tests above)', () => { expect(statSync(src).size).toBeGreaterThan(1000); });
+
+describe('alert order', () => {
+  const run = async (slowMs: number) => {
+    const { store, sent, rec, device } = setup({ clipSeconds: 5 });
+    device('phone', { rings: true, motion: true });
+    const devices = store.devices.bind(store); let first = true;
+    store.devices = async () => { if (first) { first = false; await new Promise((r) => setTimeout(r, slowMs)); } return devices(); };
+    const cam = camera({ record: () => new Promise((r) => setTimeout(r, 300)) }), at = Date.now();
+    const motion = rec.handle(cam, { kind: 'motion', at });
+    await new Promise((r) => setTimeout(r, 30));
+    const t = Date.now();
+    await rec.handle(cam, { kind: 'ring', at: at + 1 });
+    const ringTook = Date.now() - t;
+    await motion; await rec.idle();
+    return { titles: sent.map((x) => x.title), ringTook };
+  };
+  it('a ring right after motion never gets replaced on the phone by the slower motion alert', async () => {
+    expect((await run(150)).titles).toEqual(['Motion at the door', 'Someone rang']);
+  });
+  it('a stuck motion alert holds the ring back 2 s at most', async () => {
+    const r = await run(4000);
+    expect(r.titles).toEqual(['Someone rang']);   // and the motion alert, now stale, is dropped
+    expect(r.ringTook).toBeLessThan(3000);
+  });
+});

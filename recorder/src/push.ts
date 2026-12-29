@@ -19,9 +19,10 @@ export function vapidSender(keys: { publicKey: string; privateKey: string; subje
 export class Pusher {
   constructor(private store: Store, private send: SendFn, private log: (m: string) => void = () => {}) {}
   /** Sends to every device whose owner wants this kind (or, given `audience`, that kind: an unusual motion goes only to
-   * phones that want motion alerts). Returns how many were sent. */
-  async notify(p: PushPayload, audience: PushKind = p.kind): Promise<number> {
+   * phones that want motion alerts). Returns how many were sent. `stale` is asked last thing, and true sends nothing. */
+  async notify(p: PushPayload, audience: PushKind = p.kind, stale?: () => boolean): Promise<number> {
     const devices = (await this.store.devices()).filter(WANTS[audience]);
+    if (stale?.()) return 0;
     let sent = 0;
     await Promise.all(devices.map(async (d) => {
       try { await this.send(d.subscription, JSON.stringify(p)); sent++; }

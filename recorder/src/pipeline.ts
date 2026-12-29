@@ -262,6 +262,16 @@ export class Recorder {
    * A visit that's rare for this time of day says so, but goes to the same phones: Home mode and "Only people" still
    * hold for unusual motion, and an unusual ring alerts like any ring. */
   private async push(kind: EventKind, id: string, camera: string, at: number, person = false) {
+    // One visit's alerts share a slot on the phone, so a motion alert landing after its ring would replace "Someone
+    // rang". They go in order; a ring waits 2 s at most for a slow motion alert, which is then dropped.
+    const before = this.alerting;
+    const mine = Promise.race([before, sleep(2000)]).then(() => { if (kind === 'ring') this.rung.add(id); return this.alert(kind, id, camera, at, person); });
+    this.alerting = mine.catch(() => {});
+    return mine;
+  }
+  private alerting: Promise<unknown> = Promise.resolve();
+  private rung = new Set<string>();
+  private async alert(kind: EventKind, id: string, camera: string, at: number, person: boolean) {
     const u = await this.seen(at);
     if (u.unusual) await this.store.updateEvent(id, { unusual: true }).catch(() => {});
     const odd = u.unusual ? `, unusual: ${(u.rate * 14).toFixed(2)} visits per 2 weeks at this hour` : '';
@@ -273,7 +283,7 @@ export class Recorder {
     const title = kind === 'ring' ? (u.unusual ? 'Someone rang — unusual for this time' : 'Someone rang') : (u.unusual ? 'Unusual activity at the door' : 'Motion at the door');
     // A ring alert opens Live, already connecting, so you can answer with Talk.
     const n = await this.pusher.notify({ kind: u.unusual ? 'unusual' : kind, title, body: `${camera} · ${timeLabel(at)}${u.unusual ? ' · rare at this hour' : ''}`, tag: id,
-      url: `${this.o.appUrl ?? '/porch/'}?e=${id}${kind === 'ring' ? '&live=1' : ''}` }, kind)
+      url: `${this.o.appUrl ?? '/porch/'}?e=${id}${kind === 'ring' ? '&live=1' : ''}` }, kind, () => kind === 'motion' && this.rung.has(id))
       .catch((err) => { this.log(`push failed: ${(err as Error).message}`); return 0; });
     this.log(`push ${kind} ${id}: ${n} device(s)${odd}`);
   }
