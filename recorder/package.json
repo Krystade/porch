@@ -5,6 +5,7 @@
   "scripts": {
     "start": "tsx src/main.ts",
     "ring-login": "tsx src/ring-login.ts",
+    "push-probe": "tsx src/push-probe.ts",
     "invite": "tsx src/invite.ts",
     "code": "tsx src/code.ts",
     "vapid": "tsx src/vapid.ts",

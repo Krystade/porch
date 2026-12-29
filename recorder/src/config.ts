@@ -10,6 +10,8 @@ export const paths = {
   config: join(SECRETS, 'config.json'),
   serviceAccount: join(SECRETS, 'service-account.json'),
   ringToken: join(SECRETS, 'ring-token.txt'),
+  probeToken: join(SECRETS, 'ring-probe-token.txt'),
+  probeLog: join(SECRETS, 'push-probe.log'),
   log: join(SECRETS, 'recorder.log'),
   tmp: join(ROOT, 'clips'),
 };

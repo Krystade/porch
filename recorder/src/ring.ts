@@ -12,7 +12,7 @@ import type { RecorderStatus } from './store.ts';
 /** ring-client-api's own errors/debug (push receiver, subscriptions) go to the console by default, which the
  * hidden task loses. Route them into our log. util.js isn't exported, so load it by path (same module instance).
  * ffmpeg progress is dropped, and an error that repeats (its retry loop logs every attempt) logs at most every 10 min. */
-async function routeRingLogs(log: Log) {
+export async function routeRingLogs(log: Log) {
   const lib = dirname(createRequire(import.meta.url).resolve('ring-client-api'));
   const util = await import(pathToFileURL(join(lib, 'util.js')).href);
   const fmt = (m: unknown) => (m instanceof Error ? m.message : typeof m === 'string' ? m : JSON.stringify(m) ?? String(m));
@@ -23,6 +23,8 @@ async function routeRingLogs(log: Log) {
     logError: (...ms: unknown[]) => { const m = clean(ms); if (m) limited(m.replace(/\d+/g, '#').slice(0, 160), `ring error: ${m}`); },
   });
   util.enableDebug();
+  // The push receiver reports a message it choked on only here: that hid every lost push until 2026-12-28.
+  console.error = (...ms: unknown[]) => { const m = clean(ms); if (m) limited(`console:${m.slice(0, 160)}`, `library error: ${m}`); };
 }
 
 type Req = { url: string; method?: string; json?: unknown; allowNoResponse?: boolean; timeout?: number };
@@ -109,7 +111,9 @@ export class RingCameraSource implements CameraSource {
       const kind = cat === PushNotificationAction.Ding ? 'ring' : cat === PushNotificationAction.Motion ? 'motion' : null;
       if (!kind) return;
       const ding = n.data?.event?.ding;
-      this.deliver({ kind, at: Date.now(), via: 'push', ringId: ding?.id == null ? undefined : String(ding.id), snapshotUuid: n.img?.snapshot_uuid,
+      // Ring's start time, not when the push got here: it comes seconds late, and Google can resend one minutes later.
+      const started = Date.parse((ding as { created_at?: string } | undefined)?.created_at ?? '');
+      this.deliver({ kind, at: Number.isFinite(started) ? Math.min(started, Date.now()) : Date.now(), via: 'push', ringId: ding?.id == null ? undefined : String(ding.id), snapshotUuid: n.img?.snapshot_uuid,
         person: ding?.detection_type === 'human' || ding?.subtype === 'human' });
     });
   }
@@ -249,7 +253,7 @@ export async function ringDoorbells(tokenFile: string, log: Log = () => {}, link
   }
 }
 
-async function findDoorbells(api: RingApi, log: Log, link: RingLink): Promise<{ cams: RingCameraSource[]; raw: RingCamera[] | null }> {
+export async function findDoorbells(api: RingApi, log: Log, link: RingLink): Promise<{ cams: RingCameraSource[]; raw: RingCamera[] | null }> {
   const rest = api.restClient as unknown as Rest;
   const plans = async (cams: RingCameraSource[]) => {
     await Promise.all(cams.map((c) => c.refreshPlan()));
