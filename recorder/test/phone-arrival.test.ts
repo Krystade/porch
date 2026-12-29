@@ -2,13 +2,24 @@ import { describe, expect, it } from 'vitest';
 import { ArrivalTracker, leadSeconds, parseDhcpRequest, visitStarts } from '../src/phone-arrival.ts';
 
 describe('ArrivalTracker', () => {
-  it('is an arrival only after a long silence, never on the first contact', () => {
+  it('is an arrival only when it joins after a long silence, never on the first contact', () => {
     const t = new ArrivalTracker(120_000);
-    expect(t.heard(1000)).toBeNull();
-    expect(t.heard(60_000)).toBeNull();
-    expect(t.heard(179_999)).toBeNull();
-    expect(t.heard(300_000)).toEqual({ awayMs: 120_001 });
-    expect(t.heard(301_000)).toBeNull();
+    expect(t.heard(1000, true)).toBeNull();
+    expect(t.heard(100_000, true)).toBeNull();
+    expect(t.heard(220_001, true)).toEqual({ awayMs: 120_001 });
+    expect(t.heard(220_500, true)).toBeNull();   // it asks more than once: still one arrival
+  });
+  it('a phone that only dozed at home has not arrived, even if it renews its address later', () => {
+    const t = new ArrivalTracker(120_000);
+    t.heard(0, false);
+    expect(t.heard(156_000, false)).toBeNull();
+    expect(t.heard(190_000, true)).toBeNull();
+  });
+  it('still counts when another sign of the phone beats the join request', () => {
+    const t = new ArrivalTracker(120_000);
+    t.heard(0, false);
+    expect(t.heard(300_000, false)).toBeNull();
+    expect(t.heard(302_000, true)).toEqual({ awayMs: 300_000 });
   });
 });
 

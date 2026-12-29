@@ -12,10 +12,10 @@ export function watchPhone(phone: { ip: string; mac: string }, log: Log, onArriv
   let ip = phone.ip, ping: ReturnType<typeof spawn> | null = null, stopped = false, quiet = false, heardOnce = false;
   const mac = macKey(phone.mac), tracker = new ArrivalTracker(AWAY_MS);
   const heard = (how: string) => {
-    const now = Date.now(), arrived = tracker.heard(now);
+    const now = Date.now(), gone = tracker.silentFor(now) ?? 0, arrived = tracker.heard(now, how === 'join request');
     if (!heardOnce) { heardOnce = true; log(`phone is here (${how})`); }
     if (arrived) { log(`ARRIVED via ${how}, after ${Math.round(arrived.awayMs / 1000)} s away`); onArrive(now, how); }
-    else if (quiet) log(`back via ${how}`);
+    else if (quiet) log(`back via ${how}${gone >= AWAY_MS ? `, after ${Math.round(gone / 1000)} s of silence (not an arrival: it never rejoined)` : ''}`);
     quiet = false;
   };
   const startPing = () => {

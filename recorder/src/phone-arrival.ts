@@ -1,13 +1,20 @@
-/** Turns "heard from the phone" moments into arrivals: the first one after a long enough silence. A sleeping iPhone
- * skips a ping now and then, so a short gap is not a departure. */
+/** Turns "heard from the phone" moments into arrivals: it joined the Wi-Fi (`joined`) after a long enough silence. Silence
+ * alone isn't enough: an iPhone asleep at home once ignored pings for 156 s, then simply answered again. */
+export const JOIN_SLACK_MS = 10_000;
 export class ArrivalTracker {
   private last: number | null = null;
+  private woke: { at: number; awayMs: number } | null = null;
   constructor(private awayMs: number) {}
   /** Null unless this is an arrival. The first time ever is not one: the phone may have been home all along. */
-  heard(at: number): { awayMs: number } | null {
+  heard(at: number, joined: boolean): { awayMs: number } | null {
     const gap = this.last == null ? 0 : at - this.last;
     this.last = Math.max(at, this.last ?? at);
-    return gap >= this.awayMs ? { awayMs: gap } : null;
+    if (gap >= this.awayMs) this.woke = { at, awayMs: gap };
+    // Another sign of the phone can beat the join request by a moment.
+    if (!joined || !this.woke || at - this.woke.at > JOIN_SLACK_MS) return null;
+    const { awayMs } = this.woke;
+    this.woke = null;
+    return { awayMs };
   }
   silentFor(at: number) { return this.last == null ? null : at - this.last; }
 }
