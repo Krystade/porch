@@ -14,5 +14,5 @@ it('refuses a time that could never work', () => {
 });
 it('says what someone still needs', () => {
   const p: PersonInfo = { name: 'Sam', visits: 4, lastAt: 0, pic: null, ready: false, more: 1, mixed: false };
-  expect([waitingFor(p), waitingFor({ ...p, more: 2 }), waitingFor({ ...p, ready: true })]).toEqual(['Needs 1 more visit first', 'Needs 2 more visits first', null]);
+  expect([waitingFor(p), waitingFor({ ...p, more: 2 }), waitingFor({ ...p, ready: true })]).toEqual(['Needs a clear visit first', 'Needs 2 more visits first', null]);
 });

@@ -1,6 +1,6 @@
 // Groups the faces in saved clips by likeness, so people can be named in the app. The numbers and pictures stay in
 // recorder/.secrets/people; the app gets one small picture strip per person. Someone nobody names is forgotten after
-// KEEP_DAYS. A name never opens the door: that takes an access time someone picked them for, and READY visits.
+// KEEP_DAYS. A name never opens the door: that takes an access time someone picked them for.
 import { randomBytes } from 'node:crypto';
 import { average, cosine } from './faces.ts';
 
@@ -26,9 +26,10 @@ const NEAR_OTHER = 0.35;
 const MAX_UNSURE = 6;
 /** Clips closer together than this are one visit. */
 const APART_MS = 30 * 60_000;
-/** Visits a profile needs before it may open the door by itself. Measured 2026-12-30 on three residents at ALONE (0.5): from 3
+/** Visits a profile needs before it may open the door by itself. One (Jack, 2026-12-30): fewer visits miss more, they don't
+ * let more strangers in, and every visit after it counts too. Measured 2026-12-30 on three residents at ALONE (0.5): from 3
  * visits their other clips opened 72 to 94% of the time, from 1 visit 51 to 82%. No clip of anyone else ever did (best 0.41). */
-export const READY = 3;
+export const READY = 1;
 
 const known = (people: Person[]) => people.filter((p) => p.visits.length);
 export const profileOf = (p: Person) => average(p.visits.map((v) => v.mean));

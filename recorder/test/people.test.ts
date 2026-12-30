@@ -31,10 +31,10 @@ describe('grouping', () => {
     addVisit(p, { event: 'soon', at: DAY + 60_000, n: 3, mean: near(A) });
     expect([p.visits.length, countVisits(p)]).toEqual([3, 2]);
   });
-  it('is ready only after enough visits that agree, and not while someone else looks alike', () => {
+  it('is ready from the first visit, while all of them agree and not while someone else looks alike', () => {
     expect(notReady(person('Sam', A, READY - 1), [])).toEqual({ more: 1 });
     expect(notReady(person('Sam', A, READY), [person('Alex', B, 5)])).toBeNull();
-    const mixed = person('Sam', A, READY); addVisit(mixed, { event: 'wrong', at: 99 * DAY, n: 3, mean: B });
+    const mixed = person('Sam', A, 3); addVisit(mixed, { event: 'wrong', at: 99 * DAY, n: 3, mean: B });
     expect(notReady(mixed, [])).toEqual({ mixed: true });
     expect(notReady(person('Sam', A, READY), [person('Twin', A, 5)])).toEqual({ mixed: true });
   });
@@ -87,12 +87,12 @@ describe('the book', () => {
     expect(d).toMatchObject({ guess: null, to: null, event: 'e1' });
     await t.b.sort(tile, 'new', ' Sam ');
     const [[id, p]] = [...t.docs];
-    expect(p).toMatchObject({ name: 'Sam', visits: 2, ready: false, more: READY - 2 });
+    expect(p).toMatchObject({ name: 'Sam', visits: 2, ready: true, more: 0 });
     expect([t.tray.size, t.tags]).toEqual([0, { e1: [id], e2: [id] }]);   // both visits show the name
     const b = t.again();
-    for (let i = 2; i < READY; i++) await b.learn(`e${i + 1}`, i * DAY, clip(A));
+    await b.learn('e3', 2 * DAY, clip(A));
     await b.learn('e1', 0, clip(B));   // already filed
-    expect(t.docs.get(id)).toMatchObject({ name: 'Sam', visits: READY, ready: true });
+    expect(t.docs.get(id)).toMatchObject({ name: 'Sam', visits: 3, ready: true });
     expect([t.docs.size, t.files.size]).toEqual([1, 1]);   // old strips are removed
     expect(b.faces(new Set([id])).map((f) => [f.name, f.allowed])).toEqual([['Sam', true]]);
     expect(b.faces(new Set()).map((f) => f.allowed)).toEqual([false]);
@@ -129,7 +129,9 @@ describe('the book', () => {
     expect([t.tray.size, t.tags.e2, t.docs.get(jo).visits, t.b.people[0].looks?.length]).toEqual([0, [jo], 1, 1]);
     expect(t.b.grown('Jo', A).length).toBe(2);
     expect(t.b.grown('Jo', B)).toEqual([]);   // not who enrolled: nothing learned counts
-    expect(t.b.faces(new Set([jo]))[0].allowed).toBe(false);
+    // Face alone goes by the one clear visit; the hard picture has no part in it.
+    const [f] = t.b.faces(new Set([jo]));
+    expect([f.allowed, cosine(f.face, profileOf({ ...t.b.people[0], looks: [] }))]).toEqual([true, expect.closeTo(1, 5)]);
   });
   it('Ring naming one person is the guess for a face it cannot tell', async () => {
     const t = book('g', [{ name: 'Jo', face: A }]);

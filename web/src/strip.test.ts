@@ -1,0 +1,27 @@
+import { expect, it } from 'vitest';
+import { VIEW, centered, inView, openOn, outside } from './strip';
+import { dayPct } from './time';
+
+const t = (h: number, m = 0) => new Date(2026, 11, 20, h, m).getTime();
+const hours = (v: { from: number; to: number }) => [v.from * 0.24, v.to * 0.24].map((x) => Math.round(x * 100) / 100);
+
+it('opens on now, with the hours before it', () => {
+  expect(hours(openOn([t(9)], t(12), null))).toEqual([6.75, 12.75]);
+  expect(hours(openOn([], t(12), null))).toEqual([6.75, 12.75]);
+  expect(hours(openOn([], t(2), null))).toEqual([0, 6]);      // never past midnight
+  expect(hours(openOn([], t(23, 50), null))).toEqual([18, 24]);
+});
+it('opens on the newest visit when nobody came lately, or on another day', () => {
+  expect(hours(openOn([t(6), t(8)], t(20), null))).toEqual([2.75, 8.75]);
+  expect(hours(openOn([t(6), t(18, 15)], null, null))).toEqual([13, 19]);
+  expect(hours(openOn([], null, null))).toEqual([9, 15]);
+});
+it('always shows the picked visit', () => {
+  expect(hours(openOn([t(7), t(18)], null, t(7)))).toEqual([4, 10]);
+  expect(hours(openOn([t(17), t(18)], null, t(17)))).toEqual([12.75, 18.75]);
+});
+it('lists what is out of view on each side, nearest first', () => {
+  const e = [3, 5, 12, 18, 22].map((h) => ({ at: t(h), h })), v = centered(50), o = outside(e, v);
+  expect([o.before.map((x) => x.h), o.after.map((x) => x.h)]).toEqual([[5, 3], [18, 22]]);
+  expect([inView(dayPct(t(12)), v), v.to - v.from]).toEqual([true, VIEW]);
+});

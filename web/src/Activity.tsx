@@ -1,4 +1,4 @@
-// Mockup B: the selected visit plays at the top, a 24 h strip shows when things happened, the day's list below.
+// Mockup B: the selected visit plays at the top, a strip shows when things happened, the day's list below.
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
@@ -7,10 +7,11 @@ import { followToday, listState, type ListState } from './states';
 import { AlertsCard } from './AlertsCard';
 import type { Synced } from './push';
 import type { AlertsWriter } from './pushsync';
-import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } from './time';
+import { clock, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } from './time';
 import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
 import { Search } from './Search';
+import { DayStrip } from './DayStrip';
 import { DoorBar, type DoorCtl } from './DoorControls';
 import { useMode, useDaySnaps, usePeople, type Person, type Snap as SnapDoc } from './data';
 import { visitColor, whoIn } from './colors';
@@ -98,14 +99,8 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
           <span data-testid="day-title">{dayTitle(day, now)}</span>
           <button disabled={day >= today} onClick={() => { setDay(nextDay(day)); setSel(null); }}>{weekday(nextDay(day))} ›</button>
         </div>
-        <div className="lane">
-          {events?.map((e) => (
-            <button key={e.id} className={`tick ${cur?.id === e.id ? 'sel' : ''}`} style={{ left: `${dayPct(e.at)}%`, background: colorOf(e) }}
-              aria-label={`${titleOf(e, people).title} at ${clock(e.at)}`} onClick={() => { setSel(e.id); setStill(null); }} />
-          ))}
-          {day === today && <i className="now" style={{ left: `${dayPct(now)}%` }} />}
-        </div>
-        <div className="hours"><span>12a</span><span>6a</span><span>12p</span><span>6p</span><span>12a</span></div>
+        <DayStrip day={day} now={day === today ? now : null} events={events} cur={cur} picked={cur?.id === sel} colorOf={colorOf}
+          titleOf={(e) => titleOf(e, people).title} onPick={(e) => { setSel(e.id); setStill(null); }} />
       </div>
       {snaps.length > 0 && (
         <div className="snaps" data-testid="snaps">

@@ -72,6 +72,35 @@ test('a tick on the day strip selects that visit', async ({ page }) => {
   await expect(page.getByTestId('clip')).toHaveAttribute('src', /clip\.mp4/);
 });
 
+test('the day strip shows part of the day: a visit out of view peeks out beside it, a tap or a drag brings it in', async ({ page }) => {
+  await login(page);
+  await page.locator('.daynav button').first().click();   // yesterday: 12:40 PM, 6:15 PM and 8:52 PM
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  const lane = page.getByTestId('lane'), earlier = page.getByTestId('peek-earlier'), later = page.getByTestId('peek-later');
+  const noon = lane.getByRole('button', { name: /at 12:40 PM/ }), night = lane.getByRole('button', { name: /at 8:52 PM/ });
+  await expect(earlier).toHaveAccessibleName('1 earlier');
+  await expect(later).toBeDisabled();
+  await expect(night).toBeInViewport();
+  await expect(noon).not.toBeInViewport();
+  const color = (l: typeof noon) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(await color(earlier.locator('i'))).toBe(await color(noon));
+  await earlier.click();
+  await expect(noon).toBeInViewport();
+  await expect(earlier).toBeDisabled();
+  await expect(later).toHaveAccessibleName('2 later');
+  await expect(night).toHaveClass(/sel/);   // looking around picks nothing
+  await page.waitForTimeout(400);   // the scroll settles
+  const b = (await lane.boundingBox())!, y = b.y + 20;
+  await page.mouse.move(b.x + b.width - 20, y);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 20, y, { steps: 8 });
+  await page.mouse.up();
+  await expect(later).toHaveAccessibleName('1 later');
+  await expect(night).toHaveClass(/sel/);
+  await page.getByTestId('event-row').nth(2).click();   // picking 12:40 in the list brings it into view
+  await expect(noon).toBeInViewport();
+});
+
 test("each person has a color: a visit wears its person's, two people one in between, and picking another changes it", async ({ page, request }) => {
   const edge = (i: number) => page.getByTestId('event-row').nth(i).evaluate((el) => getComputedStyle(el, '::before').backgroundColor);
   const tick = () => page.locator('.lane').getByRole('button', { name: /^Sam & Alex at/ }).evaluate((el) => getComputedStyle(el).backgroundColor);

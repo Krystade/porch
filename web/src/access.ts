@@ -32,5 +32,5 @@ export function accessProblem(a: AccessTime): string | null {
 export function waitingFor(p: PersonInfo): string | null {
   if (p.ready) return null;
   if (p.mixed) return "Pictures don't agree. Check them.";
-  return `Needs ${p.more} more visit${p.more === 1 ? '' : 's'} first`;
+  return p.more === 1 ? 'Needs a clear visit first' : `Needs ${p.more} more visits first`;
 }
