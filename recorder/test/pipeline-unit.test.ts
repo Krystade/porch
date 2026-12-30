@@ -260,3 +260,39 @@ describe('alert order', () => {
     expect(r.ringTook).toBeLessThan(3000);
   });
 });
+
+describe('Ring\'s clip is asked for again when its download fails', () => {
+  const flaky = (fails: number) => {
+    const urls: string[] = [];
+    return { urls, fetchFile: async (u: string, f: string) => { urls.push(u); if (urls.length <= fails) throw new TypeError('fetch failed', { cause: new Error('read ECONNRESET') }); copyFileSync(src, f); } };
+  };
+  const plan = () => { let n = 0; return camera({ cloudRecording: () => true, cloudClip: async () => ({ url: `https://ring.example/${++n}.mp4`, durationS: 41 }) }); };
+
+  it('a live visit: saved on the third try, with a fresh link each time and the cause logged', async () => {
+    const d = flaky(2), { store, logs, rec } = setup({ fetchFile: d.fetchFile });
+    const at = Date.now();
+    await rec.handle(plan(), { kind: 'motion', at });
+    await rec.idle();
+    expect(store.docs.get(eventId(at, 'c1'))).toMatchObject({ status: 'ready', source: 'ring', durationS: 41 });
+    expect(d.urls).toEqual([1, 2, 3].map((n) => `https://ring.example/${n}.mp4`));
+    expect(logs.filter((l) => /ECONNRESET/.test(l))).toHaveLength(2);
+  }, 30_000);
+
+  it('a live visit whose download never works fails with the download\'s error once time is up', async () => {
+    const d = flaky(Infinity), { store, rec } = setup({ fetchFile: d.fetchFile, cloudWaitMs: 40 });
+    const at = Date.now();
+    await rec.handle(plan(), { kind: 'motion', at });
+    await rec.idle();
+    expect(store.docs.get(eventId(at, 'c1'))).toMatchObject({ status: 'failed', error: 'fetch failed' });
+    expect(d.urls.length).toBeGreaterThan(1);
+  }, 30_000);
+
+  it('a visit fetched afterwards is retried too', async () => {
+    const d = flaky(2), { store, rec } = setup({ fetchFile: d.fetchFile });
+    const at = Date.now() - 20 * 60_000;
+    await rec.handle(plan(), { kind: 'motion', at });
+    await rec.idle();
+    expect(store.docs.get(eventId(at, 'c1'))).toMatchObject({ status: 'ready', source: 'ring' });
+    expect(d.urls).toHaveLength(3);
+  }, 30_000);
+});

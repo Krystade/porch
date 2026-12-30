@@ -142,7 +142,13 @@ export class Recorder {
         this.log(`no Ring recording of ${id}`);
         return;
       }
-      await (this.o.fetchFile ?? downloadTo)(c.url, raw);
+      let link: typeof c | null = c;   // each retry asks Ring for a fresh link
+      await retry(async () => {
+        link ??= await cam.cloudClip!(kind, at).catch(() => null) ?? c!;
+        const { url } = link;
+        link = null;
+        await this.download(url, raw);
+      }, { delays: this.o.retryDelays ?? [5000, 30_000, 120_000] });
       await this.saveClip(cam, id, () => kind, raw, dir, { durationS: c.durationS, source: 'ring', snapshot: null, bytes: 0, at, live: false });
     } catch (err) {
       if (fail) await this.store.updateEvent(id, fail).catch(() => {});
@@ -308,14 +314,27 @@ export class Recorder {
         .then((n) => this.log(`push knock ${id}: ${n} device(s)`), (err) => this.log(`knock push failed: ${(err as Error).message}`));
   }
 
+  /** Downloads Ring's clip; a failure is logged with its cause ("fetch failed" alone says nothing). */
+  private async download(url: string, file: string) {
+    try { await (this.o.fetchFile ?? downloadTo)(url, file); }
+    catch (err) {
+      const cause = (err as Error).cause as Error | undefined;
+      this.log(`downloading Ring's clip failed: ${(err as Error).message}${cause ? ` (${cause.message})` : ''}`);
+      throw err;
+    }
+  }
+
   /** Polls for the camera service's own clip of this visit and downloads it. Returns its length in seconds. */
   private async waitCloud(cam: CameraSource, e: CameraEvent, kind: EventKind, file: string): Promise<number> {
     const until = this.now() + (this.o.cloudWaitMs ?? 10 * 60_000);
     for (;;) {
       const c = await cam.cloudClip!(kind, e.at).catch(() => null);
       if (c) {
-        await (this.o.fetchFile ?? downloadTo)(c.url, file);
-        return c.durationS;
+        // The clip exists, so a failed download is worth another go, with a fresh link, until time is up.
+        try { await this.download(c.url, file); return c.durationS; }
+        catch (err) { if (this.now() > until) throw err; }
+        await sleep(this.o.cloudPollMs ?? 15_000);
+        continue;
       }
       if (!cam.cloudRecording!()) throw new Error("Ring's plan has ended, so Ring didn't record this one");
       if (this.now() > until) throw new Error("Ring didn't save this one");
