@@ -15,6 +15,7 @@ export const paths = {
   phoneLog: join(SECRETS, 'phone-probe.log'),
   residents: join(SECRETS, 'residents.json'),
   doorLog: join(SECRETS, 'door-trial.log'),
+  lockStatus: join(SECRETS, 'lock-status.txt'),
   log: join(SECRETS, 'recorder.log'),
   tmp: join(ROOT, 'clips'),
 };
