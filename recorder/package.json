@@ -11,6 +11,7 @@
     "face-enroll": "tsx src/face-enroll.ts",
     "door-trial": "tsx src/door-trial.ts",
     "lock-status": "tsx src/lock-status.ts",
+    "lock-test": "tsx src/lock-test.ts",
     "invite": "tsx src/invite.ts",
     "code": "tsx src/code.ts",
     "vapid": "tsx src/vapid.ts",
