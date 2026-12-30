@@ -1,7 +1,7 @@
 // Trial of the face + phone unlock: decides, writes down what it would have done, and has no way to touch the lock.
 // Its own Ring sign-in (ring-login -- probe), so the live recorder is left alone. Log: .secrets/door-trial.log
 //   npm -w recorder run door-trial            run it
-//   npm -w recorder run door-trial -- look    open the doorbell once for 20 s and time each step (no phone needed)
+//   npm -w recorder run door-trial -- look    open the doorbell once for 8 s and time each step (no phone needed)
 import { join } from 'node:path';
 import { RingApi } from 'ring-client-api';
 import { ROOT, paths } from './config.ts';
@@ -15,6 +15,7 @@ import { RingLink, findDoorbells, routeRingLogs, startPush } from './ring.ts';
 
 /** The doorbell runs on a battery: this long per arrival at most. */
 const LOOK_MS = 2 * 60_000;
+const TRIES = 3;
 const log = fileLog(paths.doorLog);
 guardProcess(log);
 if (!(await singleInstance('porch-door-trial'))) { log('already running'); process.exit(0); }
@@ -38,15 +39,22 @@ let looking = false;
 async function look(why: string, since: number, ms = LOOK_MS) {
   if (looking) return;
   looking = true;
+  const until = Date.now() + ms;
+  // Ring sometimes ends a call before its first picture: ask again rather than miss the visit.
+  try { for (let n = 0; n < TRIES && Date.now() < until; n++) if (await watch(why, since, until - Date.now())) break; } finally { looking = false; }
+}
+
+/** One video call. False when it ended without a single picture. */
+async function watch(why: string, since: number, ms: number): Promise<boolean> {
   const took = () => `${((Date.now() - since) / 1000).toFixed(1)} s`;
   log(`looking (${why})`);
-  let call: any = null, timer: NodeJS.Timeout | undefined;
+  let call: any = null, timer: NodeJS.Timeout | undefined, ask: NodeJS.Timeout | undefined, seen = 0;
   try {
     call = await cam.liveCall();
     const ended = new Promise<void>((r) => call.onCallEnded.subscribe(() => r()));
     timer = setTimeout(() => call.stop(), ms);
     const cut = new FrameCutter();
-    let newest: ReturnType<FrameCutter['push']>[number] | null = null, busy = false, seen = 0, checked = 0, faces = 0, best = -1, done = false;
+    let newest: ReturnType<FrameCutter['push']>[number] | null = null, busy = false, checked = 0, faces = 0, best = -1, done = false;
     const check = async () => {
       if (busy) return;
       busy = true;
@@ -65,21 +73,25 @@ async function look(why: string, since: number, ms = LOOK_MS) {
         }
       } catch (e) { log(`looking failed: ${(e as Error).message}`); } finally { busy = false; }
     };
-    await call.startTranscoding({ input: ['-fflags', 'nobuffer', '-flags', 'low_delay', '-analyzeduration', '300000', '-probesize', '500000'], audio: [], video: rawVideo(4), output: ['pipe:1'],
+    // ffmpeg stops probing once it knows the picture size; too short a limit makes it quit when sound arrives before the picture.
+    await call.startTranscoding({ input: ['-fflags', 'nobuffer', '-flags', 'low_delay', '-fpsprobesize', '0', '-analyzeduration', '5000000', '-probesize', '5000000'], audio: [], video: rawVideo(4), output: ['pipe:1'],
       stdoutCallback: (b: Buffer) => {
         const got = cut.push(b);
         if (!got.length) return;
-        if (!seen) log(`first picture after ${took()}`);
+        if (!seen) { clearInterval(ask); log(`first picture after ${took()}`); }
         seen += got.length; newest = got[got.length - 1];
         void check();
       } });
+    // Nothing shows until a full picture arrives; if the opening one is lost, the library only asks again every 4 s.
+    if (!seen) ask = setInterval(() => call.requestKeyFrame(), 500);
     await ended;
     log(`stopped after ${took()}: ${seen} pictures, ${checked} checked, ${faces} faces${faces ? `, best match ${best.toFixed(2)}` : ''}${done ? '' : ', would NOT have unlocked'}`);
   } catch (e) { log(`doorbell video failed: ${(e as Error).message}`); }
-  finally { clearTimeout(timer); try { call?.stop(); } catch { /* already over */ } looking = false; }
+  finally { clearTimeout(timer); clearInterval(ask); try { call?.stop(); } catch { /* already over */ } }
+  return seen > 0;
 }
 
-if (once) { await look('a test', Date.now(), 20_000); process.exit(0); }
+if (once) { await look('a test', Date.now(), 8_000); process.exit(0); }
 
 const phones = residents.filter((r) => r.confirmed).map((r) => watchPhone(r.phone, (m) => log(`${r.name}: ${m}`), (at) => {
   door.phone(r.name, at);
