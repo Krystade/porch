@@ -38,6 +38,23 @@ describe('install-task.ps1', () => {
   }, 60_000);
 });
 
+describe('install-door-task.ps1', () => {
+  const door = readFileSync(join(root, 'install-door-task.ps1'), 'utf8').split(/\r?\n/).map((l) => l.replace(/(^|\s)#.*$/, '')).join('\n');
+  it('keeps the door watcher running with no window or terminal, with or without admin rights', () => {
+    expect(door).toMatch(/--headless [^\n]*src\\door-trial\.ts/);
+    expect(door).toMatch(/-Once [^\n]*-RepetitionInterval \(New-TimeSpan -Minutes 5\)/);
+    expect(door).toMatch(/if \(\$admin\) \{ 'S4U' \} else \{ 'Interactive' \}/);
+    expect(door).toMatch(/-MultipleInstances IgnoreNew/);
+    expect(door).toMatch(/-ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/);
+  });
+  it.runIf(process.platform === 'win32')('parses as PowerShell', () => {
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${join(root, 'install-door-task.ps1')}', [ref]$null, [ref]$e); $e.Count`],
+    { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    expect(r.stdout.trim()).toBe('0');
+  }, 60_000);
+});
+
 describe('ffmpeg path', () => {
   const exe = process.execPath;   // any file that exists stands in for ffmpeg.exe
   it('uses the saved path when the environment has no LOCALAPPDATA or PATH (the task without a logon)', () => {

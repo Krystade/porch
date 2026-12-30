@@ -74,7 +74,9 @@ const saved = readSaved(paths.probeToken);
 if (!saved) { log('no sign-in: run npm -w recorder run ring-login -- probe'); process.exit(1); }
 const api = new RingApi({ refreshToken: saved.value, ffmpegPath: ffmpegPath(), cameraStatusPollingSeconds: 120, controlCenterDisplayName: 'Porch door trial' });
 api.onRefreshTokenUpdated.subscribe(({ newRefreshToken }) => { if (newRefreshToken) writeAtomic(paths.probeToken, newRefreshToken); });
-const { raw, cams } = await findDoorbells(api, log, new RingLink(log));
+// No network yet after a restart, say: exit, so the task's 5-minute trigger starts afresh instead of this one hanging on.
+const { raw, cams } = await findDoorbells(api, log, new RingLink(log)).catch((e): never => { log(`Ring can't be reached, exiting so the task starts again: ${(e as Error).message}`); process.exit(1); });
+if (!cams.length) { log('no doorbell found, exiting so the task starts again'); process.exit(1); }
 const cam = cams[0];
 
 let opening = false;
