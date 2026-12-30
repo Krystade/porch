@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RingApi } from 'ring-client-api';
 import { ROOT, loadConfig, paths } from './config.ts';
+import { type AccessTime, allowedNow, readAccess } from './access.ts';
 import { type DoorAnswer, serveDoorAsks } from './door-asks.ts';
 import { DoorLock } from './door-lock.ts';
 import { ClearWatch, viewOf } from './door-view.ts';
@@ -14,6 +15,7 @@ import { faceEngine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
 import { FrameCutter, rawVideo } from './frames.ts';
 import { fileLog, guardProcess, readSaved, singleInstance, writeAtomic } from './ops.ts';
+import { servePeople } from './people-book.ts';
 import { watchJoins, watchPhone } from './phone-watch.ts';
 import { Pusher, vapidSender } from './push.ts';
 import { DoorDecision, loadResidents } from './residents.ts';
@@ -36,11 +38,18 @@ if (!engine) { log('no face models'); process.exit(1); }
 const once = process.argv.includes('look');
 const residents = loadResidents();
 if (!once && !residents.some((r) => r.confirmed)) { log('nobody has confirmed their pictures: run face-enroll -- <name> confirm'); process.exit(1); }
-const door = new DoorDecision(residents);
 const cfg = loadConfig();
 const store = new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount });
 const pusher = new Pusher(store, vapidSender(cfg.vapid!), log);
 const alert = (title: string, body: string) => pusher.notify({ kind: 'unlock', title, body, url: cfg.appUrl, tag: 'door' });
+let looking = false;
+/** Access times and the people in them, kept current from the app. */
+let times: AccessTime[] = [];
+const book = once ? null : servePeople(store, engine, { dir: paths.people, anchors: residents, busy: () => looking, log });
+const named = () => book?.faces(allowedNow(times, new Date())) ?? [];
+const timed = () => named().some((p) => p.allowed);
+if (!once) store.db.collection('access').onSnapshot((s) => { times = s.docs.map((d) => readAccess(d.data())).filter((t) => t !== null); }, (e) => { times = []; log(`access times can't be read: ${e.message}`); });
+const door = new DoorDecision(residents, named);
 const isLocked = async () => (await lockStatus(await accessToken())).find((l) => l.id === doorSwitch().lockId)?.locked ?? null;
 /** What the app shows, in status/door. Written one at a time, so an older picture never lands on a newer one. */
 const shown: { locked: boolean | null; lockedAt: number; last?: { who: string; at: number }; answer?: { id: string; result: DoorAnswer } } = { locked: null, lockedAt: 0 };
@@ -55,7 +64,7 @@ function knows(locked: boolean | null, who?: string) {
   void publish();
 }
 const lock = new DoorLock({
-  enabled: () => !once && doorSwitch().on, alert, log, state: knows,
+  enabled: () => !once && doorSwitch().on, timed: () => !once && !!doorSwitch().lockId && timed(), alert, log, state: knows,
   connect: async () => LockLine.open(await accessToken(), doorSwitch().lockId!),
   locked: isLocked,
 });
@@ -68,7 +77,7 @@ api.onRefreshTokenUpdated.subscribe(({ newRefreshToken }) => { if (newRefreshTok
 const { raw, cams } = await findDoorbells(api, log, new RingLink(log));
 const cam = cams[0];
 
-let looking = false, opening = false;
+let opening = false;
 /** Set while an unlocked door waits to be locked again. */
 interface After { clear: ClearWatch; until: number; state: string; opened: boolean; done: boolean }
 let after: After | null = null;
@@ -129,7 +138,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
             best = Math.max(best, r.score);
             if (r.name) log(`${r.name} matches (${r.score.toFixed(2)}) after ${took()}`);
             if (r.open) {
-              const real = doorSwitch().on && !once;
+              const real = !once && (r.alone ? !!doorSwitch().lockId : doorSwitch().on);
               log(`${real ? 'UNLOCKING' : 'WOULD HAVE UNLOCKED'} for ${r.name}, ${took()} after ${why}`);
               if (!real) { done = true; call.stop(); break; }
               opening = true;
@@ -137,7 +146,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
               clearTimeout(timer); timer = setTimeout(() => call.stop(), AFTER_MS);
               const mine = after;
               // Only a door this unlocked is locked again: one that was already unlocked may have been open all along.
-              void lock.unlock(r.name!).catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; })
+              void lock.unlock(r.name!, r.alone ? 'time' : 'phone').catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; })
                 .then((got) => { if (got === 'opened') { mine.opened = true; void publish(); } else { mine.done = true; done = true; call.stop(); } });
               break;
             }
@@ -171,7 +180,7 @@ const phones = residents.filter((r) => r.confirmed).map((r) => watchPhone(r.phon
 }));
 cam.onEvent((e) => {
   // Video is worth the battery only if it could end in an unlock: someone's phone just came back, or is still out.
-  if (door.waiting(Date.now()) || phones.some((p) => p.away())) void look(`the doorbell saw ${e.kind}`, e.at, 60_000);
+  if (timed() || door.waiting(Date.now()) || phones.some((p) => p.away())) void look(`the doorbell saw ${e.kind}`, e.at, 60_000);
   else log(`${e.kind}: nobody just arrived, not looking`);
 });
 // The button and the switch in Porch.
@@ -183,7 +192,7 @@ serveDoorAsks(store.db, {
     // Nobody saw the door shut beforehand, so it's compared with saved pictures of it shut.
     const mine: After | null = after && !after.done ? null : { clear: new ClearWatch(shutViews), until: Date.now() + AFTER_MS, state: '', opened: false, done: false };
     if (mine) after = mine;
-    const sent = lock.unlock('Porch button', true).catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; });
+    const sent = lock.unlock('Porch button', 'button').catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; });
     if (mine) void look('the button in Porch', Date.now(), AFTER_MS);   // already looking: that call goes on to watch the door
     const got = await sent;
     if (mine) { if (got === 'opened') mine.opened = true; else { mine.done = true; if (after === mine) hangUp?.(); } void publish(); }

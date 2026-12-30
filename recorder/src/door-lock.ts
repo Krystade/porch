@@ -5,6 +5,8 @@ import { type LockLine, relock } from './smartrent.ts';
 type Line = Pick<LockLine, 'set' | 'close'>;
 export interface DoorLockDeps {
   enabled: () => boolean;
+  /** Someone may come in by face alone right now. */
+  timed?: () => boolean;
   connect: () => Promise<Line>;
   /** Whether SmartRent has the door locked right now; null when unknown. */
   locked: () => Promise<boolean | null>;
@@ -25,20 +27,20 @@ export class DoorLock {
 
   /** Connects ahead of time, so a match doesn't wait for it. */
   prepare() {
-    if (this.ready || !this.d.enabled()) return;
+    if (this.ready || !(this.d.enabled() || this.d.timed?.())) return;
     this.ready = this.d.connect().catch((e) => { this.d.log(`lock connection failed: ${(e as Error).message}`); return null; });
   }
   /** Lets an unused connection go. */
   release() { const r = this.ready; this.ready = null; void r?.then((l) => l?.close()); }
 
-  /** Unlocks for one resident, or for the button in Porch (which works with the switch off). 'opened': the lock itself went from locked to unlocked. 'already': it was unlocked before.
+  /** Unlocks for one resident (`phone`), for the button in Porch, or during an access time (`time`). Only `phone` needs the switch. 'opened': the lock itself went from locked to unlocked. 'already': it was unlocked before.
    * Null when switched off or when nothing shows the door unlocked. */
-  async unlock(name: string, button = false): Promise<'opened' | 'already' | null> {
+  async unlock(name: string, how: 'phone' | 'button' | 'time' = 'phone'): Promise<'opened' | 'already' | null> {
     this.working++;
-    try { return await this.open(name, button); } finally { this.working--; }
+    try { return await this.open(name, how); } finally { this.working--; }
   }
-  private async open(name: string, button: boolean): Promise<'opened' | 'already' | null> {
-    const allowed = () => button || this.d.enabled();
+  private async open(name: string, how: 'phone' | 'button' | 'time'): Promise<'opened' | 'already' | null> {
+    const button = how === 'button', allowed = () => button || (how === 'time' ? !!this.d.timed?.() : this.d.enabled());
     if (!allowed()) { this.release(); return null; }
     const { log } = this.d, t = Date.now(), ready = this.ready;
     this.ready = null;
@@ -60,7 +62,7 @@ export class DoorLock {
     log(ok ? `UNLOCKED for ${name}, ${((Date.now() - t) / 1000).toFixed(1)} s after ${button ? 'the button' : 'the match'}` : sent ? 'unlock sent, not confirmed' : 'could not unlock');
     this.d.state?.(ok ? false : sent ? null : await this.d.locked().catch(() => null), ok ? name : undefined);
     await this.tell(ok ? 'Front door unlocked' : sent ? 'Front door may be unlocked' : "Couldn't unlock the front door",
-      ok ? (button ? 'With the button in Porch.' : `For ${name}: face and phone matched.`)
+      ok ? (button ? 'With the button in Porch.' : how === 'time' ? `For ${name}: face matched during an access time.` : `For ${name}: face and phone matched.`)
         : sent ? `The lock didn't confirm it opened${button ? '' : ` for ${name}`}. Check that it's locked.` : button ? "The lock isn't answering. Use the code." : `${name} is at the door. Use the code.`);
     if (sent) setTimeout(() => void this.remind(), this.d.remindMs ?? 5 * 60_000).unref?.();
     return opened ? 'opened' : ok ? 'already' : null;

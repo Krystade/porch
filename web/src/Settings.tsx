@@ -6,6 +6,7 @@ import { recorderState } from './Activity';
 import { useNow, useStorageStatus, fmtBytes, useMode, MODES, signOutHere, type Live } from './data';
 import { ago } from './time';
 import { phonesLabel } from './states';
+import { AccessSettings } from './AccessSettings';
 import type { DoorCtl } from './DoorControls';
 import type { RecorderStatus } from './types';
 
@@ -75,6 +76,7 @@ export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }
           {door.view.last && <Line k="Last unlocked" v={door.view.last} />}
         </div>
         {(door.err || !door.view.online) && <p className={`note ${door.err ? 'err' : ''}`} role="status">{door.err ?? "The home PC isn't answering for the door."}</p>}
+        <AccessSettings now={now} />
       </>)}
       <div className="glabel">Alerts on this phone</div>
       <div className="group" data-testid="alerts-group">

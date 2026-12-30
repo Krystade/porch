@@ -1,0 +1,132 @@
+// Settings: access times (when someone's face alone opens the door) and the people the home PC has seen at the door.
+import { useEffect, useState, type ReactNode } from 'react';
+import { addDoc, collection, deleteDoc, doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { db } from './firebase';
+import { useFileUrl } from './data';
+import { ago } from './time';
+import { accessProblem, fromInput, timeText, toInput, waitingFor, type AccessTime, type PersonInfo } from './access';
+
+type Person = PersonInfo & { id: string };
+type Time = AccessTime & { id: string };
+function useList<T>(name: string): (T & { id: string })[] | null {
+  const [l, setL] = useState<(T & { id: string })[] | null>(null);
+  useEffect(() => onSnapshot(collection(db, name), (s) => setL(s.docs.map((d) => ({ ...(d.data() as T), id: d.id }))), () => setL(null)), [name]);
+  return l;
+}
+
+export function AccessSettings({ now }: { now: number }) {
+  const all = useList<PersonInfo>('people'), times = useList<AccessTime>('access');
+  const [edit, setEdit] = useState<Time | 'new' | null>(null);
+  const [who, setWho] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  if (!all || !times) return null;
+  const people = all.filter((p) => !p.gone).sort((a, b) => +!!a.name - +!!b.name || (a.name && b.name ? a.name.localeCompare(b.name) : b.lastAt - a.lastAt));
+  const names = (a: AccessTime) => people.filter((p) => p.name && a.people.includes(p.id)).map((p) => p.name).join(', ') || 'Nobody yet';
+  const person = people.find((p) => p.id === who);
+  const save = (f: Promise<unknown>) => { setErr(null); f.catch(() => setErr("Couldn't save that. Try again.")); };
+  return (
+    <>
+      <div className="glabel">Access times</div>
+      <div className="group" data-testid="access">
+        {[...times].sort((a, b) => a.id.localeCompare(b.id)).map((t) => (
+          <div className="line" key={t.id}>
+            <button className="grow" onClick={() => setEdit(t)}><span className="k">{timeText(t)}</span><span className="ks">{names(t)}</span></button>
+            <button role="switch" aria-checked={t.on} aria-label={timeText(t)} className={`sw ${t.on ? 'on' : ''}`} onClick={() => save(updateDoc(doc(db, 'access', t.id), { on: !t.on }))}><i /></button>
+          </div>
+        ))}
+        <button className="row-btn tint" onClick={() => setEdit('new')}>Add a time</button>
+      </div>
+      <p className="note">{times.length ? 'Their face opens the door during these times. Outside them it never does.' : 'Let someone in by their face at set times, such as Mondays 6:30 to 10 PM.'}</p>
+      <div className="glabel">People at the door</div>
+      <div className="group" data-testid="people">
+        {people.map((p) => (
+          <button className="line" key={p.id} onClick={() => setWho(p.id)}>
+            <Face path={p.pic} />
+            <span className="grow"><span className="k">{p.name ?? 'Who is this?'}</span>
+              <span className={`ks ${p.mixed ? 'warn' : ''}`}>{p.name ? waitingFor(p) ?? 'Ready for access times' : `Seen ${p.visits} times, last ${ago(p.lastAt, now)}`}</span></span>
+            <span className="chev" aria-hidden>›</span>
+          </button>
+        ))}
+        {!people.length && <div className="note">Nobody yet. People show up here after their second visit.</div>}
+      </div>
+      <p className="note">The home PC groups faces by itself. Anyone without a name is forgotten after 30 days. A name alone never opens the door.</p>
+      {err && <p className="note err" role="status">{err}</p>}
+      {edit && <TimeSheet t={edit === 'new' ? null : edit} people={people.filter((p) => p.name)} save={save} onClose={() => setEdit(null)} />}
+      {person && <PersonSheet p={person} names={people.filter((p) => p.name && p.id !== person.id).map((p) => p.name!)} save={save} onClose={() => setWho(null)} />}
+    </>
+  );
+}
+
+function Face({ path }: { path: string | null }) {
+  const f = useFileUrl(path);
+  return <span className="face" style={f.url ? { backgroundImage: `url("${f.url}")` } : undefined} aria-hidden />;
+}
+function Sheet({ title, id, onClose, children }: { title: string; id: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="scrim" onClick={onClose}>
+      <div className="sheet tall" role="dialog" aria-modal="true" aria-label={title} data-testid={id} onClick={(e) => e.stopPropagation()}>
+        <div className="grab" aria-hidden />
+        <h2>{title}</h2>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function TimeSheet({ t, people, save, onClose }: { t: Time | null; people: Person[]; save: (f: Promise<unknown>) => void; onClose: () => void }) {
+  const [a, setA] = useState<AccessTime>(() => t ? { days: t.days, from: t.from, to: t.to, people: t.people, on: t.on } : { days: [], from: 1110, to: 1320, people: [], on: true });
+  const [why, setWhy] = useState<string | null>(null);
+  const flip = <T,>(l: T[], x: T) => (l.includes(x) ? l.filter((y) => y !== x) : [...l, x]);
+  const done = () => {
+    const clean = { ...a, people: a.people.filter((id) => people.some((p) => p.id === id)) }, no = accessProblem(clean);
+    if (no) { setWhy(no); return; }
+    save(t ? setDoc(doc(db, 'access', t.id), clean) : addDoc(collection(db, 'access'), clean));
+    onClose();
+  };
+  const field = (label: string, k: 'from' | 'to') => (
+    <label className="f"><span>{label}</span><input type="time" className="pill" value={toInput(a[k])} onChange={(e) => { const m = fromInput(e.target.value); if (m != null) setA({ ...a, [k]: m }); }} /></label>
+  );
+  return (
+    <Sheet title="Access time" id="time-sheet" onClose={onClose}>
+      <div className="days">
+        {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => (
+          <button key={d} aria-label={d} aria-pressed={a.days.includes(i)} className={a.days.includes(i) ? 'on' : ''} onClick={() => setA({ ...a, days: flip(a.days, i) })}>{d[0]}</button>
+        ))}
+      </div>
+      <div>{field('From', 'from')}{field('To', 'to')}</div>
+      <div className="sh">Who</div>
+      <div>
+        {people.map((p) => {
+          const no = waitingFor(p), on = a.people.includes(p.id);
+          return (
+            <button key={p.id} className="f" role="checkbox" aria-checked={on} disabled={!!no && !on} onClick={() => setA({ ...a, people: flip(a.people, p.id) })}>
+              <span>{p.name}{no && <small className="warn">{no}</small>}</span>{on && <span className="ck" aria-hidden>✓</span>}
+            </button>
+          );
+        })}
+        {!people.length && <p className="lead">Name someone under People at the door first.</p>}
+      </div>
+      {why && <p className="msg" role="status">{why}</p>}
+      <button className="btn primary" onClick={done}>Save</button>
+      {t && <button className="link danger" onClick={() => { save(deleteDoc(doc(db, 'access', t.id))); onClose(); }}>Delete this time</button>}
+    </Sheet>
+  );
+}
+
+function PersonSheet({ p, names, save, onClose }: { p: Person; names: string[]; save: (f: Promise<unknown>) => void; onClose: () => void }) {
+  const [name, setName] = useState(p.name ?? '');
+  const [sure, setSure] = useState(false);
+  const f = useFileUrl(p.pic);
+  const set = (n: string) => { const c = n.trim(); if (c && c !== p.name) save(updateDoc(doc(db, 'people', p.id), { name: c })); onClose(); };
+  const same = names.find((n) => n.toLowerCase() === name.trim().toLowerCase());
+  return (
+    <Sheet title={p.name ?? 'Who is this?'} id="person-sheet" onClose={onClose}>
+      <div className="faces">{f.url && <img src={f.url} alt="Pictures from the doorbell" onError={f.failed} />}</div>
+      <input className="namebox" value={name} maxLength={40} placeholder="Name" aria-label="Name" autoCapitalize="words" autoComplete="off" onChange={(e) => setName(e.target.value)} />
+      {!p.name && names.length > 0 && <div className="chips in">{names.map((n) => <button key={n} onClick={() => setName(n)} className={same === n ? 'on' : ''}>{n}</button>)}</div>}
+      {same && <p className="lead">These pictures will be added to {same}. Check that every one is them.</p>}
+      <button className="btn primary" disabled={!name.trim()} onClick={() => set(name)}>Save</button>
+      <button className="link danger" onClick={() => { if (!sure) { setSure(true); return; } save(updateDoc(doc(db, 'people', p.id), { gone: true })); onClose(); }}>{sure ? 'Tap again to delete their pictures' : 'Remove this person'}</button>
+    </Sheet>
+  );
+}

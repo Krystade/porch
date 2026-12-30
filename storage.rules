@@ -7,6 +7,11 @@ service firebase.storage {
         && firestore.exists(/databases/(default)/documents/members/$(request.auth.uid));
       allow write: if false;
     }
+    match /people/{file} {
+      allow read: if request.auth != null
+        && firestore.exists(/databases/(default)/documents/members/$(request.auth.uid));
+      allow write: if false;
+    }
     match /events/{id}/{file} {
       allow read: if request.auth != null
         && firestore.exists(/databases/(default)/documents/members/$(request.auth.uid));

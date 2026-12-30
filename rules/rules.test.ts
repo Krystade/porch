@@ -295,3 +295,30 @@ describe('front door', () => {
     await assertFails(setDoc(doc(db, 'status/door'), { locked: true }));
   });
 });
+
+describe('people and access times', () => {
+  const p = { name: null, visits: 2, lastAt: 1, pic: 'people/x.jpg', ready: false, more: 3, mixed: false };
+  const a = { days: [1], from: 1110, to: 1320, people: ['p1'], on: true };
+  const seed = () => env.withSecurityRulesDisabled(async (c) => { await setDoc(doc(c.firestore(), 'people/p1'), p); await uploadBytes(ref(c.storage(), 'people/x.jpg'), new Uint8Array([1])); });
+  it('a member sees people, names one, renames them and asks to remove them', async () => {
+    await seed();
+    const db = household().firestore();
+    await assertSucceeds(getDoc(doc(db, 'people/p1')));
+    await assertSucceeds(getBytes(ref(household().storage(), 'people/x.jpg')));
+    for (const x of [{ name: 'Sam' }, { name: 'Alex' }, { gone: true }]) await assertSucceeds(setDoc(doc(db, 'people/p1'), x, { merge: true }));
+  });
+  it('nobody can say someone is ready, add people, or give a silly name; strangers see nothing', async () => {
+    await seed();
+    const db = household().firestore();
+    for (const x of [{ ready: true }, { more: 0 }, { name: '' }, { name: 'x'.repeat(41) }, { name: 5 }, { gone: 'yes' }]) await assertFails(setDoc(doc(db, 'people/p1'), x, { merge: true }));
+    await assertFails(setDoc(doc(db, 'people/new'), p));
+    await assertFails(uploadBytes(ref(household().storage(), 'people/y.jpg'), new Uint8Array([1])));
+    for (const c of [stranger(), visitor()]) { await assertFails(getDoc(doc(c.firestore(), 'people/p1'))); await assertFails(getBytes(ref(c.storage(), 'people/x.jpg'))); await assertFails(getDoc(doc(c.firestore(), 'access/a1'))); await assertFails(setDoc(doc(c.firestore(), 'access/a1'), a)); }
+  });
+  it('a member keeps access times, in the right shape only', async () => {
+    const db = household().firestore();
+    await assertSucceeds(setDoc(doc(db, 'access/a1'), a));
+    await assertSucceeds(setDoc(doc(db, 'access/a1'), { on: false }, { merge: true }));
+    for (const x of [{ from: -1 }, { to: 1440 }, { days: 'Mon' }, { people: Array(21).fill('p') }, { on: 1 }, { extra: 1 }]) await assertFails(setDoc(doc(db, 'access/a2'), { ...a, ...x }));
+  });
+});

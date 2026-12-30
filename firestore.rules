@@ -108,6 +108,26 @@ service cloud.firestore {
         && request.resource.data.at is int;
       allow delete: if false;
     }
+    // People seen at the door, kept by the PC. Members name them or ask for them to be removed, nothing else.
+    match /people/{id} {
+      allow read: if member();
+      allow update: if member()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'gone'])
+        && (request.resource.data.name == resource.data.name || (request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 40))
+        && request.resource.data.get('gone', false) is bool;
+    }
+    // When someone's face alone opens the door. The PC checks each one again before using it.
+    match /access/{id} {
+      allow read, delete: if member();
+      allow create, update: if member()
+        && request.resource.data.keys().hasOnly(['days', 'from', 'to', 'people', 'on'])
+        && request.resource.data.keys().hasAll(['days', 'from', 'to', 'people', 'on'])
+        && request.resource.data.days is list && request.resource.data.days.size() <= 7
+        && request.resource.data.people is list && request.resource.data.people.size() <= 20
+        && request.resource.data.from is int && request.resource.data.from >= 0 && request.resource.data.from < 1440
+        && request.resource.data.to is int && request.resource.data.to >= 0 && request.resource.data.to < 1440
+        && request.resource.data.on is bool;
+    }
     // The front door: the PC does what's asked if the request is seconds old, and answers in status/door.
     match /door/{id} {
       allow create, update: if member()

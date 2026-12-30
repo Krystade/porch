@@ -14,7 +14,7 @@ const mode = process.argv[2] ?? 'fresh';
 const store = new Store({ projectId: 'demo-porch', bucket: 'demo-porch.appspot.com' });
 const auth = getAuth(getApps().find((a) => a.name === 'porch-demo-porch'));
 
-for (const c of ['events', 'status', 'members', 'snaps']) for (const d of (await store.db.collection(c).get()).docs) await store.db.recursiveDelete(d.ref);
+for (const c of ['events', 'status', 'members', 'snaps', 'people', 'access']) for (const d of (await store.db.collection(c).get()).docs) await store.db.recursiveDelete(d.ref);
 for (const [email, name, member] of [['household@krystade-porch.firebaseapp.com', 'Household', true], ['alice@example.com', 'Alice', true], ['bob@example.com', 'Bob', true], ['stranger@example.com', 'Stranger', false]] as const) {
   const u = await auth.getUserByEmail(email).catch(() => auth.createUser({ email, password: 'porch-test-1', displayName: name }));
   await auth.updateUser(u.uid, { password: 'porch-test-1' });
@@ -53,6 +53,13 @@ const snapPath = await store.upload('snaps/demo.jpg', snap, 'image/jpeg');
 for (let h = 8; h <= 20; h++) await store.db.doc(`snaps/demo-${h}`).set({ at: yday(h, 0), cameraId: 'fake-1', camera: 'Front Door', path: snapPath, bytes: snap.length });
 await store.db.doc('status/recorder').set({ at: mode === 'stale' ? now - 47 * 60_000 : now, cameras: [{ id: 'fake-1', name: 'Front Door', model: 'Battery Doorbell Plus', battery: 82, wifi: -52, wired: false }] });
 await store.db.doc('status/door').set({ at: mode === 'stale' ? now - 47 * 60_000 : now, locked: true, lockedAt: now, auto: true, relocks: false, last: { who: 'Sam', at: sofar(0.7) } });
+const face = await store.upload('people/demo.jpg', snap, 'image/jpeg');
+const demo = (name: string | null, visits: number, more: number, days: number) => ({ name, visits, more, ready: !more, mixed: false, lastAt: now - days * 86_400_000, pic: face });
+await store.db.doc('people/p-sam').set(demo('Sam', 12, 0, 1));
+await store.db.doc('people/p-alex').set(demo('Alex', 7, 0, 3));
+await store.db.doc('people/p-robin').set(demo('Robin', 3, 2, 9));
+await store.db.doc('people/p-new').set(demo(null, 3, 2, 2));
+await store.db.doc('access/a1').set({ days: [1], from: 1110, to: 1320, people: ['p-sam', 'p-alex'], on: true });
 await store.db.doc('status/storage').set({ at: now, rollingBytes: 1_240_000_000, keptBytes: 41_000_000, limitBytes: 3e9, keptLimitBytes: 1e9, oldestAt: yday(18, 15) - 18 * 86_400_000 });
 console.log(`seeded ${evs.length} events (${mode})`);
 process.exit(0);
