@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ArrivalTracker, leadSeconds, parseDhcpRequest, visitStarts } from '../src/phone-arrival.ts';
+import { ArrivalTracker, joinsNear, leadSeconds, parseDhcpRequest, visitStarts } from '../src/phone-arrival.ts';
 
 describe('ArrivalTracker', () => {
   it('is an arrival only when it joins after a long silence, never on the first contact', () => {
@@ -48,4 +48,10 @@ it('measures an arrival against the nearest visit, by when the motion started', 
   expect(leadSeconds(visits[0] - 20_000, visits)).toBe(20);
   expect(leadSeconds(visits[0] + 3_000, visits)).toBe(-3);
   expect(leadSeconds(visits[0] - 600_000, visits)).toBeNull();
+});
+
+it("counts each device once per visit, only for joins around it", () => {
+  const m = 60_000, visits = [100 * m, 200 * m];
+  const joins = [{ mac: 'a', at: 98 * m }, { mac: 'a', at: 99 * m }, { mac: 'a', at: 201 * m }, { mac: 'b', at: 96 * m }, { mac: 'c', at: 150 * m }];
+  expect(joinsNear(visits, joins)).toEqual([{ mac: 'a', visits: 2 }, { mac: 'b', visits: 1 }]);
 });

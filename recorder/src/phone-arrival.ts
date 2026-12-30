@@ -45,3 +45,11 @@ export function leadSeconds(arrival: number, visits: number[], windowMs = 5 * 60
   const near = visits.map((v) => v - arrival).filter((d) => Math.abs(d) <= windowMs).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
   return near === undefined ? null : near / 1000;
 }
+
+/** For each device: how many of these visits it joined the Wi-Fi around (up to 5 min before, 2 min after), most first.
+ * One visit proves nothing: a neighbour in the same room arrives at the same moment. */
+export function joinsNear(visits: number[], joins: { mac: string; at: number }[]): { mac: string; visits: number }[] {
+  const n = new Map<string, number>();
+  for (const v of visits) for (const mac of new Set(joins.filter((j) => j.at >= v - 5 * 60_000 && j.at <= v + 2 * 60_000).map((j) => j.mac))) n.set(mac, (n.get(mac) ?? 0) + 1);
+  return [...n].map(([mac, c]) => ({ mac, visits: c })).sort((a, b) => b.visits - a.visits);
+}

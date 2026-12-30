@@ -9,6 +9,7 @@
     "phone-probe": "tsx src/phone-probe.ts",
     "face-eval": "tsx src/face-eval.ts",
     "face-enroll": "tsx src/face-enroll.ts",
+    "phone-guess": "tsx src/phone-guess.ts",
     "door-trial": "tsx src/door-trial.ts",
     "lock-status": "tsx src/lock-status.ts",
     "door-unlock": "tsx src/door-unlock.ts",

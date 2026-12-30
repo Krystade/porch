@@ -1,5 +1,5 @@
 // Learns one resident's face from this door's own clips, for the door unlock. Run by, or with, that resident.
-//   npm -w recorder run face-enroll -- <name> <phone ip> <phone mac>   learn, and save the pictures used for them to check
+//   npm -w recorder run face-enroll -- <name> [<phone ip> <phone mac>] learn, and save the pictures used for them to check
 //   npm -w recorder run face-enroll -- <name> confirm                  they checked: every picture is them
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -12,15 +12,16 @@ import { frames } from './frames.ts';
 import { loadResidents, saveResident } from './residents.ts';
 import { Store, type EventDoc } from './store.ts';
 
-const [name, ip, mac] = process.argv.slice(2);
+const [name, ip = '', mac = ''] = process.argv.slice(2);
 if (ip === 'confirm') {
   const r = loadResidents().find((x) => x.name === name);
   if (!r) { console.error(`${name} isn't enrolled yet`); process.exit(1); }
+  if (!r.phone.mac) { console.error(`${name} has no phone yet, so the door can't use them`); process.exit(1); }
   saveResident({ ...r, confirmed: true });
   console.log(`${name} confirmed`);
   process.exit(0);
 }
-if (!name || !ip || !mac) { console.error('usage: face-enroll -- <name> <phone ip> <phone mac> | <name> confirm'); process.exit(1); }
+if (!name || !ip !== !mac) { console.error('usage: face-enroll -- <name> [<phone ip> <phone mac>] | <name> confirm'); process.exit(1); }
 const engine = await faceEngine(join(ROOT, '.models', 'faces'));
 if (!engine) { console.error('no face models'); process.exit(1); }
 const cfg = loadConfig();

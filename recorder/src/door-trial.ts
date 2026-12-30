@@ -12,7 +12,7 @@ import { faceEngine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
 import { FrameCutter, rawVideo } from './frames.ts';
 import { fileLog, guardProcess, readSaved, singleInstance, writeAtomic } from './ops.ts';
-import { watchPhone } from './phone-watch.ts';
+import { watchJoins, watchPhone } from './phone-watch.ts';
 import { Pusher, vapidSender } from './push.ts';
 import { DoorDecision, loadResidents } from './residents.ts';
 import { RingLink, findDoorbells, routeRingLogs, startPush } from './ring.ts';
@@ -148,6 +148,8 @@ cam.onEvent((e) => {
   if (door.waiting(Date.now()) || phones.some((p) => p.away())) void look(`the doorbell saw ${e.kind}`, e.at, 60_000);
   else log(`${e.kind}: nobody just arrived, not looking`);
 });
+// Only while an enrolled resident still has no phone on file.
+if (residents.some((r) => !r.phone.mac)) { const save = fileLog(paths.joins); watchJoins((mac, ip) => save(`${mac} ${ip ?? '-'}`), log); }
 if (raw) startPush(api, raw, log);
 log(`trial running for ${residents.filter((r) => r.confirmed).map((r) => r.name).join(', ')}; the door unlock is ${doorSwitch().on ? 'ON' : 'off'}`);
 // Keeps the SmartRent sign-in alive between arrivals, and says so if it dies.

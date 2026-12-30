@@ -8,6 +8,14 @@ import { ArrivalTracker, parseDhcpRequest } from './phone-arrival.ts';
 export const AWAY_MS = 2 * 60_000;
 const macKey = (m: string) => m.replace(/[^0-9a-f]/gi, '').toLowerCase();
 
+/** Every device that asks to join the Wi-Fi. Used to find a resident's phone (phone-guess); kept on this PC only. */
+export function watchJoins(onJoin: (mac: string, ip: string | null) => void, log: Log) {
+  const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  s.on('error', (e) => log(`port 67: ${e.message}`));
+  s.on('message', (m) => { const r = parseDhcpRequest(m); if (r) onJoin(r.mac, r.ip); });
+  s.bind(67);
+}
+
 export function watchPhone(phone: { ip: string; mac: string }, log: Log, onArrive: (at: number, how: string) => void) {
   let ip = phone.ip, ping: ReturnType<typeof spawn> | null = null, stopped = false, quiet = false, heardOnce = false;
   const mac = macKey(phone.mac), tracker = new ArrivalTracker(AWAY_MS);
