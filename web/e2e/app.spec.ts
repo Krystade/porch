@@ -431,3 +431,47 @@ test('home-screen app: one tap turns on ring alerts and sends a first test alert
   const devs = await (await request.get(`${FS}/members/${by}/devices`, { headers: OWNER })).json();
   for (const d of devs.documents ?? []) await request.delete(`http://127.0.0.1:8180/v1/${d.name}`, { headers: OWNER });
 });
+
+test('the front door: two taps or a hold ask the PC to unlock, its answer shows, and the switch turns arrivals off', async ({ page, request }) => {
+  const patch = (fields: Record<string, unknown>) => request.patch(`${FS}/status/door?${Object.keys(fields).map((k) => `updateMask.fieldPaths=${k}`).join('&')}`, { headers: OWNER, data: { fields } });
+  const asked = async (what: string) => {
+    let id = '';
+    await expect.poll(async () => { const f = (await (await request.get(`${FS}/door/do`, { headers: OWNER })).json()).fields; id = f?.id.stringValue ?? ''; return f?.do.stringValue; }).toBe(what);
+    await request.delete(`${FS}/door/do`, { headers: OWNER });
+    return id;
+  };
+  const answer = (id: string, result: string, more = {}) => patch({ answer: { mapValue: { fields: { id: { stringValue: id }, result: { stringValue: result } } } }, ...more });
+  await patch({ at: { integerValue: String(Date.now()) } });
+  await login(page);
+  const bar = page.getByTestId('door-bar');
+  await expect(bar).toContainText('Locked');
+  await bar.getByRole('button', { name: 'Unlock' }).click();
+  await expect(bar.getByRole('button')).toHaveText('Tap to confirm');
+  expect((await request.get(`${FS}/door/do`, { headers: OWNER })).status()).toBe(404);   // one tap asks for nothing
+  await bar.getByRole('button').click();
+  let id = await asked('unlock');
+  await expect(bar).toContainText('Unlocking');
+  await answer(id, 'ok', { locked: { booleanValue: false }, relocks: { booleanValue: true } });
+  await expect(bar).toContainText('Locks 15 s after nobody is in view');
+  await bar.getByRole('button', { name: 'Lock now' }).click();
+  id = await asked('lock');
+  await answer(id, 'ok', { locked: { booleanValue: true }, relocks: { booleanValue: false } });
+  await expect(bar).toContainText('Locked');
+  await page.getByRole('button', { name: 'Live' }).last().click();
+  const hold = page.getByTestId('door-row').getByRole('button');
+  await hold.click();   // a tap is not a hold
+  await page.waitForTimeout(1000);
+  expect((await request.get(`${FS}/door/do`, { headers: OWNER })).status()).toBe(404);
+  await hold.dispatchEvent('pointerdown');
+  id = await asked('unlock');
+  await answer(id, 'failed');
+  await expect(page.getByTestId('door-row')).toContainText("didn't confirm");
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('switch', { name: /Unlock when I get home/ }).click();
+  id = await asked('auto-off');
+  await answer(id, 'ok', { auto: { booleanValue: false } });
+  await expect(page.getByRole('switch', { name: /Unlock when I get home/ })).toHaveAttribute('aria-checked', 'false');
+  await patch({ at: { integerValue: '1000' } });   // the PC went quiet
+  await page.getByRole('button', { name: 'Activity' }).click();
+  await expect(page.getByTestId('door-bar').getByRole('button')).toBeDisabled();
+});

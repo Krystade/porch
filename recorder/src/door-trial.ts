@@ -2,12 +2,14 @@
 // Its own Ring sign-in (ring-login -- probe), so the live recorder is left alone. Log: .secrets/door-trial.log
 //   npm -w recorder run door-trial            run it
 //   npm -w recorder run door-trial -- look    open the doorbell once for 8 s and time each step (no phone needed)
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RingApi } from 'ring-client-api';
 import { ROOT, loadConfig, paths } from './config.ts';
+import { type DoorAnswer, serveDoorAsks } from './door-asks.ts';
 import { DoorLock } from './door-lock.ts';
 import { ClearWatch, viewOf } from './door-view.ts';
-import { accessToken, doorSwitch } from './door-switch.ts';
+import { accessToken, doorSwitch, setSwitch } from './door-switch.ts';
 import { faceEngine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
 import { FrameCutter, rawVideo } from './frames.ts';
@@ -36,12 +38,26 @@ const residents = loadResidents();
 if (!once && !residents.some((r) => r.confirmed)) { log('nobody has confirmed their pictures: run face-enroll -- <name> confirm'); process.exit(1); }
 const door = new DoorDecision(residents);
 const cfg = loadConfig();
-const pusher = new Pusher(new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount }), vapidSender(cfg.vapid!), log);
+const store = new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount });
+const pusher = new Pusher(store, vapidSender(cfg.vapid!), log);
 const alert = (title: string, body: string) => pusher.notify({ kind: 'unlock', title, body, url: cfg.appUrl, tag: 'door' });
+const isLocked = async () => (await lockStatus(await accessToken())).find((l) => l.id === doorSwitch().lockId)?.locked ?? null;
+/** What the app shows, in status/door. Written one at a time, so an older picture never lands on a newer one. */
+const shown: { locked: boolean | null; lockedAt: number; last?: { who: string; at: number }; answer?: { id: string; result: DoorAnswer } } = { locked: null, lockedAt: 0 };
+let writing: Promise<unknown> = Promise.resolve();
+function publish() {
+  if (once || !doorSwitch().lockId) return writing;
+  return writing = writing.then(() => store.db.doc('status/door').set({ ...shown, at: Date.now(), auto: doorSwitch().on, relocks: !!after && after.opened && !after.done }, { merge: true })).catch((e) => log(`door status not written: ${(e as Error).message}`));
+}
+function knows(locked: boolean | null, who?: string) {
+  shown.locked = locked; shown.lockedAt = Date.now();
+  if (who) shown.last = { who, at: Date.now() };
+  void publish();
+}
 const lock = new DoorLock({
-  enabled: () => !once && doorSwitch().on, alert, log,
+  enabled: () => !once && doorSwitch().on, alert, log, state: knows,
   connect: async () => LockLine.open(await accessToken(), doorSwitch().lockId!),
-  locked: async () => (await lockStatus(await accessToken())).find((l) => l.id === doorSwitch().lockId)?.locked ?? null,
+  locked: isLocked,
 });
 
 await routeRingLogs(log);
@@ -54,19 +70,28 @@ const cam = cams[0];
 
 let looking = false, opening = false;
 /** Set while an unlocked door waits to be locked again. */
-let after: { clear: ClearWatch; until: number; state: string; opened: boolean; done: boolean } | null = null;
+interface After { clear: ClearWatch; until: number; state: string; opened: boolean; done: boolean }
+let after: After | null = null;
+/** Ends the running video call. */
+let hangUp: (() => void) | null = null;
 /** Watches the doorbell's video until someone may come in or time is up. `why` starts the clock in the log. */
 async function look(why: string, since: number, ms = LOOK_MS) {
   if (looking) return;
   looking = true;
-  lock.prepare();
+  if (!after) lock.prepare();
   const until = Date.now() + ms;
   // Ring sometimes ends a call before its first picture: ask again rather than miss the visit.
   try {
     for (let n = 0; n < TRIES && Date.now() < until; n++) if (await watch(why, since, until - Date.now())) break;
     // A call that drops while the door is unlocked is made again.
-    while (after && !after.done && Date.now() < after.until) if (!await watch('the door to lock again', Date.now(), after.until - Date.now())) await new Promise((r) => setTimeout(r, 2000));
-    if (after && !after.done) await lock.notLocking().catch((e) => log(`${(e as Error).message}`));
+    // The button in Porch can start another wait at any point, hence the outer loop.
+    while (after && !after.done) {
+      while (!after.done && Date.now() < after.until) if (!await watch('the door to lock again', Date.now(), after.until - Date.now())) await new Promise((r) => setTimeout(r, 2000));
+      if (after.done) continue;
+      after.done = true;
+      await lock.notLocking().catch((e) => log(`${(e as Error).message}`));
+      void publish();
+    }
   } finally { after = null; looking = false; if (!opening) lock.release(); opening = false; }
 }
 
@@ -78,6 +103,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
   let call: any = null, timer: NodeJS.Timeout | undefined, ask: NodeJS.Timeout | undefined, seen = 0;
   try {
     call = await cam.liveCall();
+    hangUp = () => call.stop();
     const ended = new Promise<void>((r) => call.onCallEnded.subscribe(() => r()));
     timer = setTimeout(() => call.stop(), ms);
     const cut = new FrameCutter();
@@ -112,7 +138,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
               const mine = after;
               // Only a door this unlocked is locked again: one that was already unlocked may have been open all along.
               void lock.unlock(r.name!).catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; })
-                .then((got) => { if (got === 'opened') mine.opened = true; else { mine.done = true; done = true; call.stop(); } });
+                .then((got) => { if (got === 'opened') { mine.opened = true; void publish(); } else { mine.done = true; done = true; call.stop(); } });
               break;
             }
           }
@@ -133,7 +159,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
     await ended;
     log(`stopped after ${took()}: ${seen} pictures, ${checked} checked, ${faces} faces${faces ? `, best match ${best.toFixed(2)}` : ''}${done || after ? '' : ', would NOT have unlocked'}`);
   } catch (e) { log(`doorbell video failed: ${(e as Error).message}`); }
-  finally { clearTimeout(timer); clearInterval(ask); try { call?.stop(); } catch { /* already over */ } }
+  finally { hangUp = null; clearTimeout(timer); clearInterval(ask); try { call?.stop(); } catch { /* already over */ } }
   return seen > 0;
 }
 
@@ -148,6 +174,41 @@ cam.onEvent((e) => {
   if (door.waiting(Date.now()) || phones.some((p) => p.away())) void look(`the doorbell saw ${e.kind}`, e.at, 60_000);
   else log(`${e.kind}: nobody just arrived, not looking`);
 });
+// The button and the switch in Porch.
+const shutViews: Float32Array[] = existsSync(paths.shutViews) ? JSON.parse(readFileSync(paths.shutViews, 'utf8')).map((v: number[]) => Float32Array.from(v)) : [];
+serveDoorAsks(store.db, {
+  log, busy: () => lock.busy,
+  unlock: async () => {
+    log('UNLOCKING with the button in Porch');
+    // Nobody saw the door shut beforehand, so it's compared with saved pictures of it shut.
+    const mine: After | null = after && !after.done ? null : { clear: new ClearWatch(shutViews), until: Date.now() + AFTER_MS, state: '', opened: false, done: false };
+    if (mine) after = mine;
+    const sent = lock.unlock('Porch button', true).catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; });
+    if (mine) void look('the button in Porch', Date.now(), AFTER_MS);   // already looking: that call goes on to watch the door
+    const got = await sent;
+    if (mine) { if (got === 'opened') mine.opened = true; else { mine.done = true; if (after === mine) hangUp?.(); } void publish(); }
+    return got !== null;
+  },
+  lock: async () => {
+    log('LOCKING with the button in Porch');
+    if (after) { after.done = true; hangUp?.(); }
+    return lock.lockAgain(true);
+  },
+  auto: async (on) => {
+    if (on) {
+      await accessToken(true);
+      // Without a phone to alert, nobody would know the door had opened.
+      if (!await alert('Door unlock is on', 'Turned on in Porch. The door unlocks when a resident gets home.')) return 'no-phones';
+    }
+    setSwitch({ ...doorSwitch(), on });
+    log(`the door unlock was turned ${on ? 'ON' : 'off'} in Porch`);
+    return 'ok';
+  },
+  check: async () => knows(await isLocked()),
+  answer: async (id, result) => { shown.answer = { id, result }; await publish(); },
+});
+void isLocked().then((l) => knows(l), () => publish());
+setInterval(() => void publish(), 60_000);
 // Only while an enrolled resident still has no phone on file.
 if (residents.some((r) => !r.phone.mac)) { const save = fileLog(paths.joins); watchJoins((mac, ip) => save(`${mac} ${ip ?? '-'}`), log); }
 if (raw) startPush(api, raw, log);
@@ -155,7 +216,7 @@ log(`trial running for ${residents.filter((r) => r.confirmed).map((r) => r.name)
 // Keeps the SmartRent sign-in alive between arrivals, and says so if it dies.
 let warned = false;
 const keep = async () => {
-  if (!doorSwitch().on) return;
+  if (!doorSwitch().lockId) return;
   try { await accessToken(true); warned = false; }
   catch (e) { log((e as Error).message); if (!warned) { warned = true; await alert('Door unlock needs a new sign-in', 'It could not renew its SmartRent sign-in, so use the code.').catch(() => 0); } }
 };

@@ -5,9 +5,9 @@ import { readSaved, writeAtomic } from './ops.ts';
 import { type Session, refresh } from './smartrent.ts';
 
 export interface Door { on: boolean; lockId?: number }
-/** Anything unreadable counts as off. */
+/** Anything unreadable counts as off. The lock stays known while off: the button in Porch works either way. */
 export function doorSwitch(file = paths.doorSwitch): Door {
-  try { const d = JSON.parse(readFileSync(file, 'utf8')); return d?.on === true && Number.isInteger(d.lockId) ? { on: true, lockId: d.lockId } : { on: false }; } catch { return { on: false }; }
+  try { const d = JSON.parse(readFileSync(file, 'utf8')); return Number.isInteger(d?.lockId) ? { on: d.on === true, lockId: d.lockId } : { on: false }; } catch { return { on: false }; }
 }
 export const setSwitch = (d: Door, file = paths.doorSwitch) => writeAtomic(file, JSON.stringify(d));
 export const saveSession = (s: Session, file = paths.smartrent) => writeAtomic(file, JSON.stringify(s));

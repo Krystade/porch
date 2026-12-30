@@ -11,6 +11,7 @@ import { clock, dayPct, dayTitle, nextDay, prevDay, startOfDay, weekday, ago } f
 import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
 import { Search } from './Search';
+import { DoorBar, type DoorCtl } from './DoorControls';
 import { useMode, useDaySnaps, type Snap as SnapDoc } from './data';
 
 const kindName = (k: PorchEvent['kind']) => (k === 'ring' ? 'Ring' : 'Motion');
@@ -32,8 +33,8 @@ export function recorderState(s: RecorderStatus | null, now: number) {
   return { online: now - s.at < RECORDER_STALE_MS, since: s.at };
 }
 
-export function Activity({ status: st, onLive, uid, alerts, push, onHowToInstall }: {
-  status: Live<RecorderStatus>; onLive: () => void; uid: string; alerts: Synced | null; push: AlertsWriter<Synced>; onHowToInstall: () => void;
+export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToInstall }: {
+  door: DoorCtl; status: Live<RecorderStatus>; onLive: () => void; uid: string; alerts: Synced | null; push: AlertsWriter<Synced>; onHowToInstall: () => void;
 }) {
   const now = useNow();
   const today = startOfDay(now);
@@ -86,6 +87,7 @@ export function Activity({ status: st, onLive, uid, alerts, push, onHowToInstall
         </div>
         {still ? <Still s={still} onClose={() => setStill(null)} /> : <Player e={cur} state={list} />}
       </div>
+      <DoorBar door={door} />
       <AlertsCard uid={uid} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />
       {offline && (
         <div className="offbar" data-testid="offline-bar">

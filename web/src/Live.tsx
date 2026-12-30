@@ -7,6 +7,7 @@ import { useFileUrl, useNow } from './data';
 import { recorderState } from './Activity';
 import { clock, weekday } from './time';
 import { LiveController, pickIce, type Signal } from './liveSession';
+import { DoorRow, type DoorCtl } from './DoorControls';
 import type { RecorderStatus } from './types';
 
 // ?still=<ms> shortens the 'still watching?' timer for tests; dev builds only, so a link can't break live view.
@@ -68,8 +69,8 @@ function useLiveReady() {
 }
 
 /** Live view through the home PC: we send a WebRTC offer via Firestore, the PC answers and forwards Ring's stream. */
-export function Live({ ctl, status, loaded = true, eventId, autoStart, onSeeRing }: {
-  ctl: LiveController; status: RecorderStatus | null; loaded?: boolean; eventId?: string | null; autoStart?: boolean; onSeeRing?: (id: string) => void;
+export function Live({ door, ctl, status, loaded = true, eventId, autoStart, onSeeRing }: {
+  door: DoorCtl; ctl: LiveController; status: RecorderStatus | null; loaded?: boolean; eventId?: string | null; autoStart?: boolean; onSeeRing?: (id: string) => void;
 }) {
   useLive(ctl);
   const phase = ctl.phase;
@@ -192,6 +193,7 @@ export function Live({ ctl, status, loaded = true, eventId, autoStart, onSeeRing
           {showRing && ringAt ? <b>Rang {ringAgo(ringAt, now)} ago · </b> : null}{line}
         </div>
       </div>
+      <DoorRow door={door} />
       {showRing && onSeeRing && <button className="link" onClick={() => onSeeRing(eventId!)} data-testid="live-see-ring">See who rang</button>}
       {phase.s === 'live' && (
         <button className={`btn talk ${talking ? 'on' : ''}`} data-testid="live-talk" aria-pressed={talking}

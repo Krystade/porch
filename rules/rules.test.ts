@@ -274,3 +274,24 @@ describe('live view relay and diagnostics', () => {
     await assertFails(getDoc(doc(stranger().firestore(), 'livelog/l2')));
   });
 });
+
+describe('front door', () => {
+  const ask = (what: string, extra = {}) => ({ do: what, by: H, id: 'r1', ...extra });
+  it('a member can ask for each thing, again and again', async () => {
+    const db = household().firestore();
+    for (const w of ['unlock', 'lock', 'auto-on', 'auto-off']) await assertSucceeds(setDoc(doc(db, 'door/do'), ask(w)));
+    await assertSucceeds(setDoc(doc(db, 'door/check'), ask('check')));
+  });
+  it('nothing else: other words, fields, places or people, and no faking the state', async () => {
+    const db = household().firestore();
+    await assertFails(setDoc(doc(db, 'door/do'), ask('open')));
+    await assertFails(setDoc(doc(db, 'door/check'), ask('unlock')));
+    await assertFails(setDoc(doc(db, 'door/other'), ask('unlock')));
+    await assertFails(setDoc(doc(db, 'door/do'), ask('unlock', { x: 1 })));
+    await assertFails(setDoc(doc(db, 'door/do'), ask('unlock', { by: 'someone' })));
+    await assertFails(setDoc(doc(db, 'door/do'), ask('unlock', { id: 'x'.repeat(41) })));
+    await assertFails(setDoc(doc(stranger().firestore(), 'door/do'), ask('unlock', { by: 'stranger' })));
+    await assertFails(setDoc(doc(visitor().firestore(), 'door/do'), ask('unlock')));
+    await assertFails(setDoc(doc(db, 'status/door'), { locked: true }));
+  });
+});

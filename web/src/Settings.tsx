@@ -6,10 +6,11 @@ import { recorderState } from './Activity';
 import { useNow, useStorageStatus, fmtBytes, useMode, MODES, signOutHere, type Live } from './data';
 import { ago } from './time';
 import { phonesLabel } from './states';
+import type { DoorCtl } from './DoorControls';
 import type { RecorderStatus } from './types';
 
-export function Settings({ uid, status: st, alerts, push, onHowToInstall }: {
-  uid: string; member: { name: string; email: string }; status: Live<RecorderStatus>;
+export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }: {
+  door: DoorCtl; uid: string; member: { name: string; email: string }; status: Live<RecorderStatus>;
   alerts: Synced | null; push: AlertsWriter<Synced>; onHowToInstall: () => void;
 }) {
   const now = useNow();
@@ -66,6 +67,15 @@ export function Settings({ uid, status: st, alerts, push, onHowToInstall }: {
       </div>
       <p className="modenote" data-testid="mode-note">{MODES.find((m) => m.k === mode)?.note ?? ' '}</p>
       {modeErr && <p className="modenote err" role="status">{modeErr}</p>}
+      {door.view && (<>
+        <div className="glabel">Front door</div>
+        <div className="group" data-testid="door-settings">
+          <Switch label="Unlock when I get home" sub="Needs your phone to arrive and your face at the door" on={door.view.auto} disabled={!door.view.online || !!door.busy}
+            onClick={() => door.ask(door.view!.auto ? 'auto-off' : 'auto-on')} />
+          {door.view.last && <Line k="Last unlocked" v={door.view.last} />}
+        </div>
+        {(door.err || !door.view.online) && <p className={`note ${door.err ? 'err' : ''}`} role="status">{door.err ?? "The home PC isn't answering for the door."}</p>}
+      </>)}
       <div className="glabel">Alerts on this phone</div>
       <div className="group" data-testid="alerts-group">
         {support === 'home-screen' && (

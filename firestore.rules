@@ -108,6 +108,14 @@ service cloud.firestore {
         && request.resource.data.at is int;
       allow delete: if false;
     }
+    // The front door: the PC does what's asked if the request is seconds old, and answers in status/door.
+    match /door/{id} {
+      allow create, update: if member()
+        && request.resource.data.keys().hasOnly(['do', 'by', 'id'])
+        && ((id == 'do' && request.resource.data.do in ['unlock', 'lock', 'auto-on', 'auto-off']) || (id == 'check' && request.resource.data.do == 'check'))
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.id is string && request.resource.data.id.size() <= 40;
+    }
     match /status/{id} {
       allow read: if member();
       // The household mode is the one status members set: home / away / disarmed.

@@ -7,6 +7,7 @@ import { Activity } from './Activity';
 import { Live, useLiveController } from './Live';
 import { alertDials } from './talk';
 import { Settings } from './Settings';
+import { useDoor } from './DoorControls';
 import { reconnect, signOutHere, useRecorderStatus } from './data';
 import { Tabbar, type Tab } from './Tabbar';
 import { memberGate, type Gate } from './states';
@@ -88,6 +89,7 @@ function Splash({ slow, onRetry }: { slow?: boolean; onRetry?: () => void }) {
 
 function Shell({ uid, member, tab, setTab, autoLive, liveEvent, onHowToInstall }: { uid: string; member: Member; tab: Tab; setTab: (t: Tab) => void; autoLive: boolean; liveEvent: string | null; onHowToInstall: () => void }) {
   const status = useRecorderStatus();
+  const door = useDoor();
   const live = useLiveController();   // one session for the app: switching tabs doesn't hang up
   const [dial] = useState(() => autoLive && alertDials(liveEvent, Date.now()));
   const seeRing = (id: string) => { const u = new URL(location.href); u.searchParams.delete('event'); u.searchParams.set('e', id); history.replaceState(null, '', u); setTab('activity'); };
@@ -98,9 +100,9 @@ function Shell({ uid, member, tab, setTab, autoLive, liveEvent, onHowToInstall }
   useEffect(() => { push.sync(syncPush(uid)).catch(() => {}); }, [uid, push]);
   return (
     <>
-      {tab === 'activity' && <Activity status={status} onLive={() => setTab('live')} uid={uid} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
-      {tab === 'live' && <Live ctl={live} status={status.data} loaded={!!status.loaded} eventId={liveEvent} autoStart={dial} onSeeRing={seeRing} />}
-      {tab === 'settings' && <Settings uid={uid} member={member} status={status} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
+      {tab === 'activity' && <Activity door={door} status={status} onLive={() => setTab('live')} uid={uid} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
+      {tab === 'live' && <Live door={door} ctl={live} status={status.data} loaded={!!status.loaded} eventId={liveEvent} autoStart={dial} onSeeRing={seeRing} />}
+      {tab === 'settings' && <Settings door={door} uid={uid} member={member} status={status} alerts={alerts} push={push} onHowToInstall={onHowToInstall} />}
       <Tabbar tab={tab} setTab={setTab} />
     </>
   );

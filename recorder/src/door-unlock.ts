@@ -11,8 +11,8 @@ import { Store } from './store.ts';
 const want = process.argv[2];
 try {
   if (want === 'off') {
-    setSwitch({ on: false });
-    console.log('Door unlock is OFF. The SmartRent sign-in is kept for next time (door-unlock -- forget deletes it).');
+    setSwitch({ ...doorSwitch(), on: false });
+    console.log('Door unlock is OFF. The button in Porch still works. The SmartRent sign-in is kept for next time (door-unlock -- forget deletes it).');
   } else if (want === 'forget') {
     setSwitch({ on: false }); forgetSession();
     console.log('Door unlock is OFF, and the SmartRent sign-in is deleted.');

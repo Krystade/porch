@@ -82,3 +82,16 @@ test('locking again sends one lock command, and none when it is locked by hand',
   expect(await h.lock.lockAgain()).toBe(true);
   expect([h.sent, h.alerts]).toEqual([[], []]);
 });
+test('the button in Porch unlocks with the switch off, and reports the state; locking with it only alerts on failure', async () => {
+  const states: unknown[] = [], r = rig({ enabled: () => false, locked: async () => false, state: (l, w) => states.push([l, w]) });
+  const going = r.lock.unlock('Porch button', true);
+  expect(r.lock.busy).toBe(true);
+  expect(await going).toBe('opened');
+  expect(await r.lock.lockAgain(true)).toBe(true);
+  expect([r.sent, r.alerts, states, r.lock.busy]).toEqual([[false, true], ['Front door unlocked'], [[false, 'Porch button'], [true, undefined]], false]);
+});
+test('turning the switch off keeps the lock known', () => {
+  const f = join(dir, 'off.json');
+  setSwitch({ on: false, lockId: 5 }, f);
+  expect(doorSwitch(f)).toEqual({ on: false, lockId: 5 });
+});

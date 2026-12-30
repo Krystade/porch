@@ -234,3 +234,20 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .still-pill span { flex:1; font-variant-numeric:tabular-nums; }
 .still-pill button { padding:7px 11px; border-radius:10px; background:var(--card2); font-weight:600; font-size:13px; }
 .still-pill button.primary { background:var(--tint); color:#fff; }
+
+/* front door */
+.doorbar { display:flex; align-items:center; gap:10px; padding:9px 16px; background:var(--card); border-bottom:.5px solid var(--sep); }
+.doorbar > svg { width:20px; height:20px; flex:none; }
+.doorbar .tx { flex:1; min-width:0; line-height:1.25; }
+.doorbar b { display:block; font-size:15px; font-weight:600; }
+.doorbar small { display:block; font-size:12px; color:var(--sec); }
+.doorbar .bad, .doorrow .bad { color:#FFB4AB; }
+.doorbar.open > svg, .doorbar.open b, .doorrow.open > svg { color:#FF9F0A; }
+.doorbar .btn { min-width:84px; min-height:37px; white-space:nowrap; }
+.doorrow { display:flex; align-items:center; gap:8px; padding:4px 16px; min-height:44px; font-size:14px; color:var(--sec); border-bottom:.5px solid #232325; }
+.doorrow > svg { width:15px; height:15px; flex:none; }
+.doorrow .tx { flex:1; min-width:0; }
+.doorrow button { position:relative; overflow:hidden; padding:8px 12px; margin-right:-12px; border-radius:9px; font-size:14px; color:var(--label); white-space:nowrap; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:none; }
+.doorrow button i { position:absolute; inset:0; background:var(--tint); transform:scaleX(0); transform-origin:left; }
+.doorrow button.held i { transform:none; transition:transform .7s linear; }
+.doorrow button span { position:relative; }

@@ -52,6 +52,7 @@ for (const e of evs) {
 const snapPath = await store.upload('snaps/demo.jpg', snap, 'image/jpeg');
 for (let h = 8; h <= 20; h++) await store.db.doc(`snaps/demo-${h}`).set({ at: yday(h, 0), cameraId: 'fake-1', camera: 'Front Door', path: snapPath, bytes: snap.length });
 await store.db.doc('status/recorder').set({ at: mode === 'stale' ? now - 47 * 60_000 : now, cameras: [{ id: 'fake-1', name: 'Front Door', model: 'Battery Doorbell Plus', battery: 82, wifi: -52, wired: false }] });
+await store.db.doc('status/door').set({ at: mode === 'stale' ? now - 47 * 60_000 : now, locked: true, lockedAt: now, auto: true, relocks: false, last: { who: 'Sam', at: sofar(0.7) } });
 await store.db.doc('status/storage').set({ at: now, rollingBytes: 1_240_000_000, keptBytes: 41_000_000, limitBytes: 3e9, keptLimitBytes: 1e9, oldestAt: yday(18, 15) - 18 * 86_400_000 });
 console.log(`seeded ${evs.length} events (${mode})`);
 process.exit(0);
