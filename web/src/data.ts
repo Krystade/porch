@@ -46,6 +46,7 @@ export function useRecorderStatus(): Live<RecorderStatus> {
 /** Sign out and leave nothing behind on this phone: Firestore's saved copy of the visits (IndexedDB) and the saved
  * clip links go too. The Firestore instance can't be used after that, so the app reloads to the code screen. */
 export async function signOutHere() {
+  leaving = true;
   try { await signOut(auth); } finally {
     try { localStorage.removeItem(URLS_KEY); } catch { /* private mode */ }
     await terminate(db).catch(() => {});
@@ -93,7 +94,10 @@ export function useAfter(on: boolean, ms: number) {
 // Download URLs are stable, so they are kept on the phone: a saved visit can show its picture offline from the HTTP cache.
 const URLS_KEY = 'porch.urls';
 const savedUrls: Record<string, string> = (() => { try { return JSON.parse(localStorage.getItem(URLS_KEY) ?? '{}'); } catch { return {}; } })();
+/** Signing out: a link still on its way must not be saved again behind the wipe. */
+let leaving = false;
 function remember(path: string, url: string | null) {
+  if (leaving) return;
   if (url) savedUrls[path] = url; else delete savedUrls[path];
   const keys = Object.keys(savedUrls);
   for (const k of keys.slice(0, Math.max(0, keys.length - 400))) delete savedUrls[k];

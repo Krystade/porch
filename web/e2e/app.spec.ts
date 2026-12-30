@@ -187,6 +187,19 @@ test('no Keep button on a clip that is still recording', async ({ page }) => {
 });
 
 test('settings shows the recorder and the account; sign out', async ({ page }) => {
+  // A picture's link that arrives while signing out, after the saved links are wiped: clearing Firestore's copy is slowed down to leave room for it.
+  await page.addInitScript(() => {
+    const del = IDBFactory.prototype.deleteDatabase;
+    IDBFactory.prototype.deleteDatabase = function (name) {
+      const f = {} as IDBOpenDBRequest;
+      document.title = 'wiping';
+      setTimeout(() => { const r = del.call(this, name); r.onsuccess = (e) => f.onsuccess?.call(r, e); r.onerror = (e) => f.onerror?.call(r, e); r.onblocked = (e) => f.onblocked?.call(r, e); }, 1500);
+      return f;
+    };
+  });
+  let letGo = () => {};
+  const signingOut = new Promise<void>((r) => { letGo = r; }), asked = page.waitForRequest(/people%2Fdemo\.jpg/);
+  await page.route(/people%2Fdemo\.jpg/, async (r) => { const answer = await r.fetch(); await signingOut; await r.fulfill({ response: answer }).catch(() => {}); });
   await login(page);
   await page.getByRole('button', { name: 'Settings' }).click();
   await expect(page.getByText('Battery Doorbell Plus')).toBeVisible();
@@ -194,7 +207,13 @@ test('settings shows the recorder and the account; sign out', async ({ page }) =
   await expect(page.getByText('1.2 GB of 3.0 GB')).toBeVisible();
   await expect(page.getByText('41 MB of 1.0 GB')).toBeVisible();
   await expect(page.getByRole('switch', { name: /Rings/ })).toBeVisible();
+  await expect(page.getByTestId('people').getByRole('button', { name: /Sam/ })).toBeVisible();
+  await asked;
+  const reloaded = page.waitForEvent('load');
   await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveTitle('wiping');
+  letGo();
+  await reloaded;
   await expect(page.getByRole('button', { name: 'Open Porch' })).toBeVisible();
   // Nothing of the household stays on the phone: Firestore's saved copy and the saved clip links are gone.
   await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name).filter((n) => n?.startsWith('firestore')))).toEqual([]);
