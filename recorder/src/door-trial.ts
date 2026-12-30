@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { RingApi } from 'ring-client-api';
 import { ROOT, loadConfig, paths } from './config.ts';
 import { DoorLock } from './door-lock.ts';
+import { ClearWatch, viewOf } from './door-view.ts';
 import { accessToken, doorSwitch } from './door-switch.ts';
 import { faceEngine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
@@ -21,6 +22,8 @@ import { Store } from './store.ts';
 /** The doorbell runs on a battery: this long per arrival at most. */
 const LOOK_MS = 2 * 60_000;
 const TRIES = 3;
+/** After an unlock the video stays on until the door is locked again, this long at most. */
+const AFTER_MS = 3 * 60_000;
 /** Faces narrower than this many pixels are skipped. Measured 2026-12-29 at 40 to 60 px: other people reached 0.29 (MATCH is 0.45). */
 const MIN_FACE = 40;
 const log = fileLog(paths.doorLog);
@@ -50,6 +53,8 @@ const { raw, cams } = await findDoorbells(api, log, new RingLink(log));
 const cam = cams[0];
 
 let looking = false, opening = false;
+/** Set while an unlocked door waits to be locked again. */
+let after: { clear: ClearWatch; until: number; state: string; opened: boolean; done: boolean } | null = null;
 /** Watches the doorbell's video until someone may come in or time is up. `why` starts the clock in the log. */
 async function look(why: string, since: number, ms = LOOK_MS) {
   if (looking) return;
@@ -57,13 +62,19 @@ async function look(why: string, since: number, ms = LOOK_MS) {
   lock.prepare();
   const until = Date.now() + ms;
   // Ring sometimes ends a call before its first picture: ask again rather than miss the visit.
-  try { for (let n = 0; n < TRIES && Date.now() < until; n++) if (await watch(why, since, until - Date.now())) break; } finally { looking = false; if (!opening) lock.release(); opening = false; }
+  try {
+    for (let n = 0; n < TRIES && Date.now() < until; n++) if (await watch(why, since, until - Date.now())) break;
+    // A call that drops while the door is unlocked is made again.
+    while (after && !after.done && Date.now() < after.until) if (!await watch('the door to lock again', Date.now(), after.until - Date.now())) await new Promise((r) => setTimeout(r, 2000));
+    if (after && !after.done) await lock.notLocking().catch((e) => log(`${(e as Error).message}`));
+  } finally { after = null; looking = false; if (!opening) lock.release(); opening = false; }
 }
 
 /** One video call. False when it ended without a single picture. */
 async function watch(why: string, since: number, ms: number): Promise<boolean> {
   const took = () => `${((Date.now() - since) / 1000).toFixed(1)} s`;
   log(`looking (${why})`);
+  let first: Float32Array | null = null;   // the door is still locked, so shut
   let call: any = null, timer: NodeJS.Timeout | undefined, ask: NodeJS.Timeout | undefined, seen = 0;
   try {
     call = await cam.liveCall();
@@ -78,8 +89,15 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
         while (newest && !done) {   // always the newest frame: falling behind would mean judging the past
           const f = newest, at = Date.now();
           newest = null; checked++;
-          for (const face of await engine!.detect(f)) {
-            if (face.w < MIN_FACE) continue;
+          const found = (await engine!.detect(f)).filter((q) => q.w >= MIN_FACE);
+          if (after) {
+            const r = after.clear.see(viewOf(f), found.length, at);
+            if (r.state !== after.state) log(`door: ${after.state = r.state}`);
+            if (r.lock && after.opened) { log('nobody in view for 15 s: locking'); after.done = done = true; call.stop(); void lock.lockAgain().catch((e) => log(`locking failed: ${(e as Error).message}`)); }
+            continue;
+          }
+          first ??= viewOf(f);
+          for (const face of found) {
             const r = door.face(await engine!.embed(f, face), at);
             if (!faces++) log(`first face after ${took()}`);
             best = Math.max(best, r.score);
@@ -87,8 +105,16 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
             if (r.open) {
               const real = doorSwitch().on && !once;
               log(`${real ? 'UNLOCKING' : 'WOULD HAVE UNLOCKED'} for ${r.name}, ${took()} after ${why}`);
-              if (real) { opening = true; void lock.unlock(r.name!).catch((e) => log(`unlock failed: ${(e as Error).message}`)); }
-              done = true; call.stop(); break; }
+              if (!real) { done = true; call.stop(); break; }
+              opening = true;
+              after = { clear: new ClearWatch([first, viewOf(f)]), until: Date.now() + AFTER_MS, state: '', opened: false, done: false };
+              clearTimeout(timer); timer = setTimeout(() => call.stop(), AFTER_MS);
+              const mine = after;
+              // Only a door this unlocked is locked again: one that was already unlocked may have been open all along.
+              void lock.unlock(r.name!).catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; })
+                .then((got) => { if (got === 'opened') mine.opened = true; else { mine.done = true; done = true; call.stop(); } });
+              break;
+            }
           }
         }
       } catch (e) { log(`looking failed: ${(e as Error).message}`); } finally { busy = false; }
@@ -105,7 +131,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
     // Nothing shows until a full picture arrives; if the opening one is lost, the library only asks again every 4 s.
     if (!seen) ask = setInterval(() => call.requestKeyFrame(), 500);
     await ended;
-    log(`stopped after ${took()}: ${seen} pictures, ${checked} checked, ${faces} faces${faces ? `, best match ${best.toFixed(2)}` : ''}${done ? '' : ', would NOT have unlocked'}`);
+    log(`stopped after ${took()}: ${seen} pictures, ${checked} checked, ${faces} faces${faces ? `, best match ${best.toFixed(2)}` : ''}${done || after ? '' : ', would NOT have unlocked'}`);
   } catch (e) { log(`doorbell video failed: ${(e as Error).message}`); }
   finally { clearTimeout(timer); clearInterval(ask); try { call?.stop(); } catch { /* already over */ } }
   return seen > 0;

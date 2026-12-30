@@ -18,31 +18,31 @@ function rig(o: Partial<DoorLockDeps> & { confirm?: boolean } = {}) {
 test('switched off: no connection, no command, no alert', async () => {
   const r = rig({ enabled: () => false });
   r.lock.prepare();
-  expect(await r.lock.unlock('A')).toBe(false);
+  expect(await r.lock.unlock('A')).toBeNull();
   expect([r.connects(), r.sent, r.alerts]).toEqual([0, [], []]);
 });
 test('switched off after connecting: still no command', async () => {
   let on = true; const r = rig({ enabled: () => on });
   r.lock.prepare(); on = false;
-  expect(await r.lock.unlock('A')).toBe(false);
+  expect(await r.lock.unlock('A')).toBeNull();
   await new Promise((d) => setTimeout(d, 0));
   expect([r.sent, r.closed()]).toEqual([[], 1]);
 });
 test('unlocks once over the ready connection and alerts', async () => {
   const r = rig(); r.lock.prepare();
-  expect(await r.lock.unlock('A')).toBe(true);
+  expect(await r.lock.unlock('A')).toBe('opened');
   expect([r.connects(), r.sent, r.alerts, r.closed()]).toEqual([1, [false], ['Front door unlocked'], 1]);
 });
 test('a dead connection is replaced; a sent but unconfirmed unlock is never repeated, and the alert says so', async () => {
   let n = 0; const sent: boolean[] = [];
   const line = (dead: boolean) => ({ set: async (v: boolean) => { if (dead) throw new Error('closed'); sent.push(v); return false; }, close() {} });
   const r = rig({ connect: async () => line(n++ === 0) }); r.lock.prepare();
-  expect(await r.lock.unlock('A')).toBe(false);
+  expect(await r.lock.unlock('A')).toBeNull();
   expect([n, sent, r.alerts]).toEqual([2, [false], ['Front door may be unlocked']]);
 });
 test('no connection at all: says to use the code', async () => {
   const r = rig({ connect: async () => { throw new Error('down'); } });
-  expect(await r.lock.unlock('A')).toBe(false);
+  expect(await r.lock.unlock('A')).toBeNull();
   expect(r.alerts).toEqual(["Couldn't unlock the front door"]);
 });
 test('a door left unlocked, or in an unknown state, gets a second alert; a locked one does not', async () => {
@@ -69,4 +69,16 @@ test('the sign-in is renewed only when needed, once at a time, saved, and stays 
   expect([n, await accessToken(false, f, renew)]).toEqual([1, 'R+']);
   const late = accessToken(true, f, renew); forgetSession(f); await late;
   expect(existsSync(f)).toBe(false);
+});
+test('a door that was already unlocked is not reported as opened by us', async () => {
+  const r = rig({ confirm: false, locked: async () => false });
+  expect(await r.lock.unlock('A')).toBe('already');
+});
+test('locking again sends one lock command, and none when it is locked by hand', async () => {
+  const r = rig({ locked: async () => false });
+  expect(await r.lock.lockAgain()).toBe(true);
+  expect([r.sent, r.alerts]).toEqual([[true], ['Front door locked again']]);
+  const h = rig();
+  expect(await h.lock.lockAgain()).toBe(true);
+  expect([h.sent, h.alerts]).toEqual([[], []]);
 });
