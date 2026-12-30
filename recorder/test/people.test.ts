@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { allowedNow, covers, readAccess, type AccessTime } from '../src/access.ts';
 import { PeopleBook, type BookDeps } from '../src/people-book.ts';
-import { KEEP_DAYS, READY, addVisit, countVisits, group, notReady, type Person, type Seen } from '../src/people.ts';
+import { KEEP_DAYS, READY, addVisit, countVisits, group, notReady, sameAs, type Person, type Seen } from '../src/people.ts';
 import { AGAIN_MS, DoorDecision } from '../src/residents.ts';
 
 let seed = 7;
@@ -34,6 +34,12 @@ describe('grouping', () => {
     expect(notReady(mixed, [])).toEqual({ mixed: true });
     expect(notReady(person('Sam', A, READY), [person('Twin', A, 5)])).toEqual({ mixed: true });
   });
+});
+
+it('an unnamed group that looks like someone on file is them; two named people never are', () => {
+  const side = A.map((x, i) => x + B[i] * 0.9), sam = person('Sam', A, 3), odd = person(null, side, 1), jo = person('Jo', side, 1);
+  expect(sameAs([sam, odd, person('Kim', C, 2)])).toMatchObject({ from: odd, into: sam });
+  expect(sameAs([sam, jo, person(null, C, 1)])).toBeNull();
 });
 
 describe('the book', () => {
@@ -66,6 +72,13 @@ describe('the book', () => {
     const t = book('b', [{ name: 'Jo', face: A }]);
     await t.b.learn('e1', 0, clip(A));
     expect([...t.docs.values()][0]).toMatchObject({ name: 'Jo', visits: 1 });
+  });
+  it('joins such a group by itself, pictures and all, without asking', async () => {
+    const t = book('e', [{ name: 'Jo', face: A }]), side = A.map((x, i) => x + B[i] * 1.1);
+    await t.b.learn('e1', 0, clip(A)); 
+    t.b.people.push({ id: 'odd', name: null, visits: [{ event: 'e0', at: -DAY, n: 3, mean: side }] });
+    await t.b.learn('e2', DAY, clip(A));
+    expect(t.b.people.map((p) => [p.name, p.visits.length])).toEqual([['Jo', 3]]);
   });
   it('two groups given one name become one person, and their access times follow', async () => {
     const t = book('c');

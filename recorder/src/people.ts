@@ -69,5 +69,16 @@ export function notReady(p: Person, others: Person[]): { more: number } | { mixe
   if (p.visits.some((v) => cosine(v.mean, face) < SAME) || others.some((o) => o.id !== p.id && o.name && o.name !== p.name && cosine(profileOf(o), face) >= 0.4)) return { mixed: true };
   return null;
 }
+/** An unnamed group that has turned out to be someone else already on file: their pictures from the side often start a
+ * group of their own. Two named people are never joined by likeness. */
+export function sameAs(people: Person[]): { from: Person; into: Person } | null {
+  let best: { from: Person; into: Person; score: number } | null = null;
+  for (const from of people) if (!from.name) for (const into of people) {
+    if (into === from || (!into.name && into.visits.length < from.visits.length)) continue;
+    const score = cosine(profileOf(from), profileOf(into));
+    if (score >= SAME_VISIT && (!best || score > best.score)) best = { from, into, score };
+  }
+  return best;
+}
 export function merge(into: Person, from: Person) { for (const v of from.visits) addVisit(into, v); }
 export const expired = (p: Person, now: number) => !p.name && (p.visits.at(-1)?.at ?? 0) < now - KEEP_DAYS * 86_400_000;

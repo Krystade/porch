@@ -7,7 +7,7 @@ import { type FaceEngine, TEMPLATE, cosine, similarity, warp } from './faces.ts'
 import { ffmpegPath } from './ffmpeg.ts';
 import { frames } from './frames.ts';
 import { writeAtomic } from './ops.ts';
-import { type Person, type Seen, KEEP_DAYS, addVisit, countVisits, expired, group, merge, newId, notReady, profileOf } from './people.ts';
+import { type Person, type Seen, KEEP_DAYS, addVisit, countVisits, expired, group, merge, newId, notReady, profileOf, sameAs } from './people.ts';
 import type { EventDoc, Store } from './store.ts';
 
 const TILE = 160, STRIP = 6, MIN_W = 60;
@@ -54,7 +54,20 @@ export class PeopleBook {
       changed.add(p);
     }
     this.keep();
-    for (const p of changed) await this.tell(p);
+    for (const p of await this.join()) changed.add(p);
+    for (const p of changed) if (this.people.includes(p)) await this.tell(p);
+  }
+  /** Joins groups that are the same person. Returns who gained pictures. */
+  private async join() {
+    const grew = new Set<Person>();
+    for (let s = sameAs(this.people); s; s = sameAs(this.people)) { await this.absorb(s.from, s.into); grew.add(s.into); }
+    return grew;
+  }
+  private async absorb(from: Person, into: Person) {
+    for (const v of from.visits) { const f = this.tiles(from.id, v.event), to = this.tiles(into.id, v.event); if (existsSync(f) && !existsSync(to)) writeFileSync(to, readFileSync(f)); }
+    merge(into, from);
+    await this.d.moved(from.id, into.id);
+    await this.forget(from.id);
   }
   /** The app shows named people, and unnamed ones once they've come back. */
   private async tell(p: Person, fresh = true) {
@@ -87,10 +100,7 @@ export class PeopleBook {
     const twin = this.people.find((x) => x !== p && x.name?.toLowerCase() === clean.toLowerCase());
     if (!twin) { p.name = clean; this.keep(); await this.tellNamed(); return; }
     this.d.log('two groups were given one name: joined');
-    for (const v of p.visits) { const f = this.tiles(p.id, v.event); if (existsSync(f) && !existsSync(this.tiles(twin.id, v.event))) writeFileSync(this.tiles(twin.id, v.event), readFileSync(f)); }
-    merge(twin, p);
-    await this.d.moved(p.id, twin.id);
-    await this.forget(p.id);
+    await this.absorb(p, twin);
     await this.tell(twin);
     await this.tellNamed();
   }
@@ -106,6 +116,8 @@ export class PeopleBook {
   }
   async tidy(now = Date.now()) {
     for (const p of this.people.filter((x) => expired(x, now))) await this.forget(p.id);
+    for (const p of await this.join()) if (this.people.includes(p)) await this.tell(p);
+    await this.tellNamed();
     for (const [e, at] of Object.entries(this.done)) if (at < now - (KEEP_DAYS + 5) * 86_400_000) delete this.done[e];
     this.keep();
   }
