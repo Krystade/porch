@@ -16,6 +16,8 @@ import { RingLink, findDoorbells, routeRingLogs, startPush } from './ring.ts';
 /** The doorbell runs on a battery: this long per arrival at most. */
 const LOOK_MS = 2 * 60_000;
 const TRIES = 3;
+/** Faces narrower than this many pixels are skipped. Measured 2026-12-29 at 40 to 60 px: other people reached 0.29 (MATCH is 0.45). */
+const MIN_FACE = 40;
 const log = fileLog(paths.doorLog);
 guardProcess(log);
 if (!(await singleInstance('porch-door-trial'))) { log('already running'); process.exit(0); }
@@ -63,7 +65,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
           const f = newest, at = Date.now();
           newest = null; checked++;
           for (const face of await engine!.detect(f)) {
-            if (face.w < 60) continue;
+            if (face.w < MIN_FACE) continue;
             const r = door.face(await engine!.embed(f, face), at);
             if (!faces++) log(`first face after ${took()}`);
             best = Math.max(best, r.score);
