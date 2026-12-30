@@ -441,7 +441,8 @@ test('the front door: two taps or a hold ask the PC to unlock, its answer shows,
     return id;
   };
   const answer = (id: string, result: string, more = {}) => patch({ answer: { mapValue: { fields: { id: { stringValue: id }, result: { stringValue: result } } } }, ...more });
-  await patch({ at: { integerValue: String(Date.now()) } });
+  await request.delete(`${FS}/door/do`, { headers: OWNER });
+  await patch({ at: { integerValue: String(Date.now()) }, auto: { booleanValue: true }, locked: { booleanValue: true }, relocks: { booleanValue: false } });
   await login(page);
   const bar = page.getByTestId('door-bar');
   await expect(bar).toContainText('Locked');

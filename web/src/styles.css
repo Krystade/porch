@@ -251,3 +251,5 @@ h1.big { font-size:32px; font-weight:700; padding:6px 16px 4px; }
 .doorrow button i { position:absolute; inset:0; background:var(--tint); transform:scaleX(0); transform-origin:left; }
 .doorrow button.held i { transform:none; transition:transform .7s linear; }
 .doorrow button span { position:relative; }
+/* Scrolling to something stops clear of the pinned video (4:3) and the tab bar. */
+html { scroll-padding:calc(var(--top) + 75vw + 70px) 0 calc(var(--bottom) + 64px); }
