@@ -16,16 +16,27 @@ async function json(r: Response, what: string): Promise<any> {
   return body;
 }
 
-/** Signs in once and returns a short-lived access token. Nothing is saved or retried. */
-export async function signIn(ask: Ask, get: Fetch = fetch): Promise<string> {
+export interface Session { access: string; refresh: string; /** Seconds since 1970. */ expires: number }
+function session(r: any): Session {
+  if (typeof r.access_token !== 'string' || typeof r.refresh_token !== 'string') throw new Error('SmartRent signed in but sent no access token');
+  return { access: r.access_token, refresh: r.refresh_token, expires: Number(r.expires) || 0 };
+}
+
+/** A new sign-in from an old one, without the password. */
+export async function refresh(token: string, get: Fetch = fetch): Promise<Session> {
+  const b = await json(await get(`${API}/tokens`, { method: 'POST', headers: { 'authorization-x-refresh': token } }), "SmartRent's sign-in could not be renewed");
+  return session(b.data ?? b);
+}
+
+/** Signs in once. Nothing is saved or retried. */
+export async function signIn(ask: Ask, get: Fetch = fetch): Promise<Session> {
   const post = async (data: object, what: string) => {
     const b = await json(await get(`${API}/sessions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }), what);
     return b.data ?? b;
   };
   let r = await post({ email: ask.email, password: ask.password }, 'SmartRent refused the sign-in');
   if (r.tfa_api_token) r = await post({ tfa_api_token: r.tfa_api_token, token: await ask.code() }, 'SmartRent refused the code');
-  if (typeof r.access_token !== 'string') throw new Error('SmartRent signed in but sent no access token');
-  return r.access_token;
+  return session(r);
 }
 
 export async function lockStatus(token: string, get: Fetch = fetch): Promise<LockStatus[]> {

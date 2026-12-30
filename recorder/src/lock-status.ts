@@ -6,7 +6,7 @@ import { askSignIn } from './lock-ask.ts';
 import { lockStatus } from './smartrent.ts';
 
 try {
-  const token = await askSignIn();
+  const { access: token } = await askSignIn();
   const locks = await lockStatus(token);
   const say = (v: boolean | null, yes: string, no: string) => (v === null ? 'unknown' : v ? yes : no);
   const text = locks.length ? locks.map((l) => `${l.name}: ${say(l.locked, 'locked', 'unlocked')}, ${say(l.online, 'online', 'offline')}, battery ${l.battery === null ? 'unknown' : `${l.battery}%`}\n  fields: ${l.fields.join(', ')}`).join('\n') : 'Signed in, but this account has no door lock.';

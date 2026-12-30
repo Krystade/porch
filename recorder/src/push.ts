@@ -2,12 +2,13 @@
 import webpush from 'web-push';
 import type { Device, Store } from './store.ts';
 
-export type PushKind = 'ring' | 'motion' | 'person' | 'package' | 'summary' | 'unusual' | 'knock';
+export type PushKind = 'ring' | 'motion' | 'person' | 'package' | 'summary' | 'unusual' | 'knock' | 'unlock';
 export interface PushPayload { title: string; body: string; url: string; tag: string; kind: PushKind }
 // 'unusual' is only a fallback: the pipeline sends unusual alerts to the ring or motion audience (Home mode and
 // "Only people" apply to unusual motion too).
 const WANTS: Record<PushKind, (d: Device) => boolean> = {
   ring: (d) => d.rings, motion: (d) => d.motion && !d.peopleOnly, person: (d) => d.motion && !!d.peopleOnly, package: (d) => !!d.packages, summary: (d) => !!d.summary, unusual: (d) => d.rings || d.motion, knock: (d) => d.rings,
+  unlock: () => true,   // every phone with alerts on: nobody opts out of knowing the door opened
 };
 export type SendFn = (sub: Device['subscription'], body: string) => Promise<{ statusCode: number }>;
 

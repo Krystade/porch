@@ -17,6 +17,8 @@ export const paths = {
   doorLog: join(SECRETS, 'door-trial.log'),
   lockStatus: join(SECRETS, 'lock-status.txt'),
   lockTest: join(SECRETS, 'lock-test.log'),
+  doorSwitch: join(SECRETS, 'door-unlock.json'),
+  smartrent: join(SECRETS, 'smartrent-session.json'),
   log: join(SECRETS, 'recorder.log'),
   tmp: join(ROOT, 'clips'),
 };

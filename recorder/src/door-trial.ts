@@ -1,17 +1,22 @@
-// Trial of the face + phone unlock: decides, writes down what it would have done, and has no way to touch the lock.
+// The face + phone unlock. While its switch is off (door-unlock -- on|off) it only writes down what it would have done.
 // Its own Ring sign-in (ring-login -- probe), so the live recorder is left alone. Log: .secrets/door-trial.log
 //   npm -w recorder run door-trial            run it
 //   npm -w recorder run door-trial -- look    open the doorbell once for 8 s and time each step (no phone needed)
 import { join } from 'node:path';
 import { RingApi } from 'ring-client-api';
-import { ROOT, paths } from './config.ts';
+import { ROOT, loadConfig, paths } from './config.ts';
+import { DoorLock } from './door-lock.ts';
+import { accessToken, doorSwitch } from './door-switch.ts';
 import { faceEngine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
 import { FrameCutter, rawVideo } from './frames.ts';
 import { fileLog, guardProcess, readSaved, singleInstance, writeAtomic } from './ops.ts';
 import { watchPhone } from './phone-watch.ts';
+import { Pusher, vapidSender } from './push.ts';
 import { DoorDecision, loadResidents } from './residents.ts';
 import { RingLink, findDoorbells, routeRingLogs, startPush } from './ring.ts';
+import { LockLine, lockStatus } from './smartrent.ts';
+import { Store } from './store.ts';
 
 /** The doorbell runs on a battery: this long per arrival at most. */
 const LOOK_MS = 2 * 60_000;
@@ -27,6 +32,14 @@ const once = process.argv.includes('look');
 const residents = loadResidents();
 if (!once && !residents.some((r) => r.confirmed)) { log('nobody has confirmed their pictures: run face-enroll -- <name> confirm'); process.exit(1); }
 const door = new DoorDecision(residents);
+const cfg = loadConfig();
+const pusher = new Pusher(new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount }), vapidSender(cfg.vapid!), log);
+const alert = (title: string, body: string) => pusher.notify({ kind: 'unlock', title, body, url: cfg.appUrl, tag: 'door' });
+const lock = new DoorLock({
+  enabled: () => !once && doorSwitch().on, alert, log,
+  connect: async () => LockLine.open(await accessToken(), doorSwitch().lockId!),
+  locked: async () => (await lockStatus(await accessToken())).find((l) => l.id === doorSwitch().lockId)?.locked ?? null,
+});
 
 await routeRingLogs(log);
 const saved = readSaved(paths.probeToken);
@@ -36,14 +49,15 @@ api.onRefreshTokenUpdated.subscribe(({ newRefreshToken }) => { if (newRefreshTok
 const { raw, cams } = await findDoorbells(api, log, new RingLink(log));
 const cam = cams[0];
 
-let looking = false;
+let looking = false, opening = false;
 /** Watches the doorbell's video until someone may come in or time is up. `why` starts the clock in the log. */
 async function look(why: string, since: number, ms = LOOK_MS) {
   if (looking) return;
   looking = true;
+  lock.prepare();
   const until = Date.now() + ms;
   // Ring sometimes ends a call before its first picture: ask again rather than miss the visit.
-  try { for (let n = 0; n < TRIES && Date.now() < until; n++) if (await watch(why, since, until - Date.now())) break; } finally { looking = false; }
+  try { for (let n = 0; n < TRIES && Date.now() < until; n++) if (await watch(why, since, until - Date.now())) break; } finally { looking = false; if (!opening) lock.release(); opening = false; }
 }
 
 /** One video call. False when it ended without a single picture. */
@@ -70,7 +84,11 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
             if (!faces++) log(`first face after ${took()}`);
             best = Math.max(best, r.score);
             if (r.name) log(`${r.name} matches (${r.score.toFixed(2)}) after ${took()}`);
-            if (r.open) { log(`WOULD HAVE UNLOCKED for ${r.name}, ${took()} after ${why}`); done = true; call.stop(); break; }
+            if (r.open) {
+              const real = doorSwitch().on && !once;
+              log(`${real ? 'UNLOCKING' : 'WOULD HAVE UNLOCKED'} for ${r.name}, ${took()} after ${why}`);
+              if (real) { opening = true; void lock.unlock(r.name!).catch((e) => log(`unlock failed: ${(e as Error).message}`)); }
+              done = true; call.stop(); break; }
           }
         }
       } catch (e) { log(`looking failed: ${(e as Error).message}`); } finally { busy = false; }
@@ -105,4 +123,13 @@ cam.onEvent((e) => {
   else log(`${e.kind}: nobody just arrived, not looking`);
 });
 if (raw) startPush(api, raw, log);
-log(`trial running for ${residents.filter((r) => r.confirmed).map((r) => r.name).join(', ')}; the lock is not connected`);
+log(`trial running for ${residents.filter((r) => r.confirmed).map((r) => r.name).join(', ')}; the door unlock is ${doorSwitch().on ? 'ON' : 'off'}`);
+// Keeps the SmartRent sign-in alive between arrivals, and says so if it dies.
+let warned = false;
+const keep = async () => {
+  if (!doorSwitch().on) return;
+  try { await accessToken(true); warned = false; }
+  catch (e) { log((e as Error).message); if (!warned) { warned = true; await alert('Door unlock needs a new sign-in', 'It could not renew its SmartRent sign-in, so use the code.').catch(() => 0); } }
+};
+void keep();
+setInterval(() => void keep(), 6 * 3600_000);

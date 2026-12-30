@@ -1,10 +1,10 @@
 // Asks for the SmartRent sign-in in the person's own terminal. The password is never shown or saved.
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import { signIn } from './smartrent.ts';
+import { type Session, signIn } from './smartrent.ts';
 
-/** Signs in and returns the access token. The keyboard is let go of afterwards. */
-export async function askSignIn(): Promise<string> {
+/** Signs in and returns the session. The keyboard is let go of afterwards. */
+export async function askSignIn(): Promise<Session> {
   if (!process.stdin.isTTY) { console.error('Run this in your own terminal window.'); process.exit(1); }
   let hide = false;
   const out = new Writable({ write(c, _e, done) { if (!hide) process.stdout.write(c); done(); } });

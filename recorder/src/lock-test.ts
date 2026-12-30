@@ -14,7 +14,7 @@ const stop = new AbortController();
 // Ctrl+C or closing the window never leaves the door open: it cuts the wait short and goes straight to locking.
 for (const s of ['SIGINT', 'SIGBREAK', 'SIGHUP', 'SIGTERM'] as const) process.on(s, () => stop.abort());
 try {
-  const token = await askSignIn();
+  const { access: token } = await askSignIn();
   const locks = await lockStatus(token);
   if (locks.length !== 1) throw new Error(`expected one lock, found ${locks.length}: nothing was sent`);
   const [lock] = locks;

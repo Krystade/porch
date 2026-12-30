@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { LockLine, lockStatus, relock, signIn } from '../src/smartrent.ts';
+import { LockLine, lockStatus, refresh, relock, signIn } from '../src/smartrent.ts';
 
 const reply = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
 function fake(...answers: Response[]) {
@@ -10,10 +10,11 @@ function fake(...answers: Response[]) {
 const ask = { email: 'a@example.com', password: 'pw', code: async () => '123' };
 
 test('signs in, with a code only when asked for one', async () => {
-  const plain = fake(reply({ data: { access_token: 'T' } }));
-  expect(await signIn({ ...ask, code: async () => { throw new Error('not needed'); } }, plain.get)).toBe('T');
-  const tfa = fake(reply({ tfa_api_token: 'X' }), reply({ access_token: 'T2' }));
-  expect(await signIn(ask, tfa.get)).toBe('T2');
+  const plain = fake(reply({ data: { access_token: 'T', refresh_token: 'R', expires: 9 } }));
+  expect(await signIn({ ...ask, code: async () => { throw new Error('not needed'); } }, plain.get)).toEqual({ access: 'T', refresh: 'R', expires: 9 });
+  const tfa = fake(reply({ tfa_api_token: 'X' }), reply({ access_token: 'T2', refresh_token: 'R2', expires: 9 }), reply({ data: { access_token: 'T3', refresh_token: 'R3', expires: 10 } }));
+  expect(await signIn(ask, tfa.get)).toEqual({ access: 'T2', refresh: 'R2', expires: 9 });
+  expect(await refresh('R2', tfa.get)).toEqual({ access: 'T3', refresh: 'R3', expires: 10 });
   expect(tfa.calls[1].body).toEqual({ tfa_api_token: 'X', token: '123' });
 });
 

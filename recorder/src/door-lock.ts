@@ -1,0 +1,64 @@
+// The one step between "that's a resident" and the real lock. Off unless the switch file says on (door-unlock -- on|off),
+// and the switch is read again at the moment of unlocking.
+import type { LockLine } from './smartrent.ts';
+
+type Line = Pick<LockLine, 'set' | 'close'>;
+export interface DoorLockDeps {
+  enabled: () => boolean;
+  connect: () => Promise<Line>;
+  /** Whether SmartRent has the door locked right now; null when unknown. */
+  locked: () => Promise<boolean | null>;
+  /** Tells the phones. Returns how many it reached. */
+  alert: (title: string, body: string) => Promise<number>;
+  log: (m: string) => void;
+  /** How long after unlocking a door that's still unlocked is worth an alert. */
+  remindMs?: number;
+}
+export class DoorLock {
+  private ready: Promise<Line | null> | null = null;
+  constructor(private d: DoorLockDeps) {}
+
+  /** Connects ahead of time, so a match doesn't wait for it. */
+  prepare() {
+    if (this.ready || !this.d.enabled()) return;
+    this.ready = this.d.connect().catch((e) => { this.d.log(`lock connection failed: ${(e as Error).message}`); return null; });
+  }
+  /** Lets an unused connection go. */
+  release() { const r = this.ready; this.ready = null; void r?.then((l) => l?.close()); }
+
+  /** Unlocks for one resident. False when switched off or when nothing shows the door unlocked. */
+  async unlock(name: string): Promise<boolean> {
+    if (!this.d.enabled()) { this.release(); return false; }
+    const { log } = this.d, t = Date.now();
+    let line = await this.ready, sent = false, ok = false;
+    this.ready = null;
+    try {
+      // set() throws only before anything is sent, so trying again can't unlock twice.
+      for (let i = 0; i < 2 && !sent; i++) {
+        try {
+          line ??= await this.d.connect();
+          if (!this.d.enabled()) { log('switched off: not unlocking'); return false; }
+          const done = line.set(false); sent = true;
+          ok = await done;
+        } catch (e) { sent = false; log(`unlock not sent: ${(e as Error).message}`); line?.close(); line = null; }
+      }
+    } finally { line?.close(); }
+    // No word from the lock: it may have been unlocked already.
+    if (!ok && sent) ok = (await this.d.locked().catch(() => null)) === false;
+    log(ok ? `UNLOCKED for ${name}, ${((Date.now() - t) / 1000).toFixed(1)} s after the match` : sent ? 'unlock sent, not confirmed' : 'could not unlock');
+    await this.tell(ok ? 'Front door unlocked' : sent ? 'Front door may be unlocked' : "Couldn't unlock the front door",
+      ok ? `For ${name}: face and phone matched.` : sent ? `The lock didn't confirm it opened for ${name}. Check that it's locked.` : `${name} is at the door. Use the code.`);
+    if (sent) setTimeout(() => void this.remind(), this.d.remindMs ?? 5 * 60_000).unref?.();
+    return ok;
+  }
+  private async remind() {
+    const locked = await this.d.locked().catch(() => null);
+    if (locked === true) return;
+    this.d.log(`5 min later: ${locked === false ? 'still unlocked' : 'lock state unknown'}`);
+    await this.tell(locked === false ? 'Front door still unlocked' : 'Is the front door locked?', locked === false ? 'It was unlocked for an arrival and never locked again.' : "SmartRent isn't answering, so check the door.");
+  }
+  private async tell(title: string, body: string) {
+    const n = await this.d.alert(title, body).catch((e) => { this.d.log(`alert failed: ${(e as Error).message}`); return 0; });
+    this.d.log(`alert "${title}": ${n} phone(s)`);
+  }
+}
