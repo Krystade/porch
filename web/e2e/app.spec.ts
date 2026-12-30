@@ -93,7 +93,7 @@ test('the day strip shows part of the day: a visit out of view peeks out beside 
   const b = (await lane.boundingBox())!, y = b.y + 20;
   await page.mouse.move(b.x + b.width - 20, y);
   await page.mouse.down();
-  await page.mouse.move(b.x + 20, y, { steps: 8 });
+  await page.mouse.move(b.x + b.width / 2 - 20, y, { steps: 8 });   // three hours: 6:15 PM is in, 8:52 PM is not
   await page.mouse.up();
   await expect(later).toHaveAccessibleName('1 later');
   await expect(night).toHaveClass(/sel/);
