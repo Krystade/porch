@@ -476,3 +476,38 @@ test('the front door: two taps or a hold ask the PC to unlock, its answer shows,
   await page.getByRole('button', { name: 'Activity' }).click();
   await expect(page.getByTestId('door-bar').getByRole('button')).toBeDisabled();
 });
+
+test('access times and people: name someone, add a time for a ready person, switch it off, delete it', async ({ page, request }) => {
+  const list = async (c: string) => ((await (await request.get(`${FS}/${c}`, { headers: OWNER })).json()).documents ?? []) as any[];
+  await login(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const times = page.getByTestId('access'), people = page.getByTestId('people');
+  await expect(times).toContainText('Mondays, 6:30–10 PM');
+  await expect(times).toContainText('Alex, Sam');
+  await expect(people.locator('button').first()).toContainText('Who is this?');
+  await people.locator('button').first().click();
+  await page.getByTestId('person-sheet').getByLabel('Name').fill('Kim');
+  await page.getByTestId('person-sheet').getByRole('button', { name: 'Save' }).click();
+  await expect(people).toContainText('Kim');
+  await expect(people).not.toContainText('Who is this?');
+  await page.getByRole('button', { name: 'Add a time' }).click();
+  const sheet = page.getByTestId('time-sheet');
+  await expect(sheet.getByRole('checkbox', { name: /Robin/ })).toBeDisabled();   // too few visits
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(sheet).toContainText('Pick at least one day.');
+  await sheet.getByRole('button', { name: 'Friday' }).click();
+  await sheet.getByLabel('From').fill('11:00');
+  await sheet.getByLabel('To').fill('13:30');
+  await sheet.getByRole('checkbox', { name: 'Sam' }).click();
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(times).toContainText('Fridays, 11 AM–1:30 PM');
+  await times.getByRole('switch', { name: /Fridays/ }).click();
+  await expect.poll(async () => (await list('access')).map((d) => [d.fields.from.integerValue, d.fields.on.booleanValue]).sort()).toEqual([['1110', true], ['660', false]]);
+  await times.getByRole('button', { name: /Fridays/ }).click();
+  await page.getByRole('button', { name: 'Delete this time' }).click();
+  await expect.poll(async () => (await list('access')).length).toBe(1);
+  await people.getByRole('button', { name: /Kim/ }).click();
+  await page.getByRole('button', { name: 'Remove this person' }).click();
+  await page.getByRole('button', { name: /Tap again/ }).click();
+  await expect(people).not.toContainText('Kim');
+});

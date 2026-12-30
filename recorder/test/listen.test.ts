@@ -30,7 +30,7 @@ describe.skipIf(!has)('listening to clips (real models)', () => {
     const c = await clip('talk', 'test/fixtures/speech.wav');
     const ring = await listen(c, true);
     expect(ring.tags).toContain('voices');
-    expect(ring.transcript?.toLowerCase()).toContain('package for apartment 12');
+    expect(ring.transcript?.toLowerCase()).toMatch(/package for apartment (12|twelve)/);
     expect((await listen(c, false)).transcript).toBeNull();
   }, 120_000);
 });

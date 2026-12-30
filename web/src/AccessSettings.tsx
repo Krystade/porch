@@ -122,7 +122,7 @@ function PersonSheet({ p, names, save, onClose }: { p: Person; names: string[]; 
   return (
     <Sheet title={p.name ?? 'Who is this?'} id="person-sheet" onClose={onClose}>
       <div className="faces">{f.url && <img src={f.url} alt="Pictures from the doorbell" onError={f.failed} />}</div>
-      <input className="namebox" value={name} maxLength={40} placeholder="Name" aria-label="Name" autoCapitalize="words" autoComplete="off" onChange={(e) => setName(e.target.value)} />
+      <input className="namebox" value={name} maxLength={40} placeholder="Name" aria-label="Name" autoCapitalize="words" autoComplete="off" enterKeyHint="done" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') set(name); }} />
       {!p.name && names.length > 0 && <div className="chips in">{names.map((n) => <button key={n} onClick={() => setName(n)} className={same === n ? 'on' : ''}>{n}</button>)}</div>}
       {same && <p className="lead">These pictures will be added to {same}. Check that every one is them.</p>}
       <button className="btn primary" disabled={!name.trim()} onClick={() => set(name)}>Save</button>
