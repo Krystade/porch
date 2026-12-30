@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { VIEW, centered, inView, openOn, outside } from './strip';
+import { VIEW, centered, inView, nearest, openOn, outside } from './strip';
 import { dayPct } from './time';
 
 const t = (h: number, m = 0) => new Date(2026, 11, 20, h, m).getTime();
@@ -24,4 +24,12 @@ it('lists what is out of view on each side, nearest first', () => {
   const e = [3, 5, 12, 18, 22].map((h) => ({ at: t(h), h })), v = centered(50), o = outside(e, v);
   expect([o.before.map((x) => x.h), o.after.map((x) => x.h)]).toEqual([[5, 3], [18, 22]]);
   expect([inView(dayPct(t(12)), v), v.to - v.from]).toEqual([true, VIEW]);
+});
+it('a mark the edge would cut is out of view, but not at midnight', () => {
+  const v = { from: 25, to: 50 };
+  expect([inView(25.2, v), inView(26, v), inView(49.8, v), inView(0.1, { from: 0, to: 25 }), inView(99.9, { from: 75, to: 100 })]).toEqual([false, true, false, true, true]);
+});
+it('a tap goes to the nearest visit within reach', () => {
+  const e = [t(14, 12), t(14, 21)].map((at) => ({ at })), near = (h: number, m: number) => nearest(e, dayPct(t(h, m)), 2)?.at ?? null;
+  expect([near(14, 15), near(14, 18), near(14, 40), near(16, 0), nearest([], 50, 2)]).toEqual([t(14, 12), t(14, 21), t(14, 21), null, null]);
 });

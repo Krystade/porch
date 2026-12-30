@@ -64,21 +64,25 @@ input { font:inherit; }
 .daynav button:disabled { color:var(--ter); }
 /* The hours in view, with a gutter each side where visits out of view peek out in their color. */
 .lanerow { display:flex; margin:0 -16px; }
-.lane { flex:1; min-width:0; height:62px; background:#151517; border-radius:9px; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; scrollbar-width:none; user-select:none; -webkit-user-select:none; }
+.lane { flex:1; min-width:0; height:64px; background:#151517; border-radius:10px; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; scrollbar-width:none; user-select:none; -webkit-user-select:none; cursor:pointer; }
 .lane::-webkit-scrollbar { display:none; }
 .hoursin { position:relative; height:100%; }
-.hr { position:absolute; bottom:4px; transform:translateX(-50%); font-size:10px; line-height:12px; color:var(--sec); font-variant-numeric:tabular-nums; pointer-events:none; }
-.hr:first-child { transform:translateX(4px); } .hr:nth-child(25) { transform:translateX(calc(-100% - 4px)); }
-.hr::before { content:""; position:absolute; left:50%; bottom:15px; height:43px; width:1px; background:#242427; }
-.hr:first-child::before, .hr:nth-child(25)::before { display:none; }
-.lane .tick { position:absolute; top:7px; height:34px; width:8px; margin-left:-4px; border-radius:4px; padding:0; }
-.lane .tick::after { content:""; position:absolute; inset:-7px -8px -14px; }
-.lane .tick.sel { outline:2px solid #fff; outline-offset:1px; }
-.lane .now { position:absolute; top:0; height:46px; width:2px; margin-left:-1px; background:var(--live); pointer-events:none; }
-.peek { flex:0 0 24px; display:flex; align-items:center; gap:2px; height:48px; padding:0 3px; }
+.hr, .seltime { position:absolute; bottom:5px; transform:translateX(-50%); font-size:11px; line-height:13px; color:var(--sec); font-variant-numeric:tabular-nums; white-space:nowrap; pointer-events:none; }
+.hr.start, .seltime.start { transform:translateX(5px); } .hr.end, .seltime.end { transform:translateX(calc(-100% - 5px)); }
+.hr.under { color:transparent; }
+.seltime { color:#fff; font-weight:600; }
+.hr::before { content:""; position:absolute; left:50%; bottom:18px; height:41px; width:1px; margin-left:-.5px; background:#232326; }
+.hr.start::before, .hr.end::before { display:none; }
+/* The rim in the bar's own color keeps visits minutes apart from running together. The picked one stands taller, with its time below. */
+.lane .tick { position:absolute; top:12px; height:26px; width:6px; margin-left:-3px; border-radius:3px; padding:0; box-shadow:0 0 0 1.5px #151517; transition:top .18s, height .18s, opacity .12s; }
+.lane .tick.out { opacity:0; }
+.lane .tick.sel { top:5px; height:40px; z-index:1; }
+.lane .now { position:absolute; top:5px; height:40px; width:1.5px; margin-left:-.75px; background:var(--live); pointer-events:none; }
+.lane .now::before { content:""; position:absolute; left:50%; top:-1px; width:6px; height:6px; margin-left:-3px; border-radius:3px; background:var(--live); }
+.peek { flex:0 0 24px; display:flex; align-items:center; gap:2px; height:50px; padding:0 4px; }
 .peek.earlier { flex-direction:row-reverse; }
-.peek i { width:5px; height:34px; border-radius:3px; }
-.peek i:nth-child(2) { width:4px; height:24px; opacity:.75; } .peek i:nth-child(3) { width:3px; height:14px; opacity:.55; }
+.peek i { width:4px; height:26px; border-radius:2px; }
+.peek i:nth-child(2) { width:3px; height:18px; opacity:.7; } .peek i:nth-child(3) { width:3px; height:10px; opacity:.45; }
 /* One visit, one card: the edge and the name are in the color of who it was. */
 .cards { display:flex; flex-direction:column; gap:10px; padding:10px 12px 0; }
 .vcard { position:relative; display:flex; align-items:center; gap:12px; width:100%; padding:10px 14px 10px 16px; min-height:84px; background:var(--card); border-radius:14px; overflow:hidden; }

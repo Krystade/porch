@@ -99,6 +99,16 @@ test('the day strip shows part of the day: a visit out of view peeks out beside 
   await expect(night).toHaveClass(/sel/);
   await page.getByTestId('event-row').nth(2).click();   // picking 12:40 in the list brings it into view
   await expect(noon).toBeInViewport();
+  await expect(page.getByTestId('lane-time')).toHaveText('12:40p');
+  await page.waitForTimeout(400);
+  await page.getByTestId('event-row').first().evaluate((el: HTMLElement) => el.click());
+  await expect(night).toHaveClass(/sel/);
+  await earlier.click();
+  await expect(noon).toBeInViewport();
+  await page.waitForTimeout(400);
+  const m = (await noon.boundingBox())!;
+  await page.mouse.click(m.x + m.width + 14, m.y + 5);   // beside a thin mark still picks it
+  await expect(noon).toHaveClass(/sel/);
 });
 
 test("each person has a color: a visit wears its person's, two people one in between, and picking another changes it", async ({ page, request }) => {
