@@ -1,27 +1,26 @@
 // Settings: access times (when someone's face alone opens the door) and the people the home PC has seen at the door.
-import { useEffect, useState, type ReactNode } from 'react';
-import { addDoc, collection, deleteDoc, doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { useState, type ReactNode } from 'react';
+import { addDoc, collection, deleteDoc, doc, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from './firebase';
-import { useFileUrl } from './data';
+import { useFileUrl, useList, usePeople, type Person } from './data';
+import { COLOR_NAMES, PALETTE } from './colors';
+import { SortFaces, type FaceTile } from './SortFaces';
 import { ago } from './time';
-import { accessProblem, fromInput, timeText, toInput, waitingFor, type AccessTime, type PersonInfo } from './access';
+import { accessProblem, fromInput, timeText, toInput, waitingFor, type AccessTime } from './access';
 
-type Person = PersonInfo & { id: string };
 type Time = AccessTime & { id: string };
-function useList<T>(name: string): (T & { id: string })[] | null {
-  const [l, setL] = useState<(T & { id: string })[] | null>(null);
-  useEffect(() => onSnapshot(collection(db, name), (s) => setL(s.docs.map((d) => ({ ...(d.data() as T), id: d.id }))), () => setL(null)), [name]);
-  return l;
-}
 
 export function AccessSettings({ now }: { now: number }) {
-  const all = useList<PersonInfo>('people'), times = useList<AccessTime>('access');
+  const faces = useList<FaceTile>('faces') ?? [], unsorted = faces.filter((f) => f.to == null).length;
+  const [sorting, setSorting] = useState(false);
+  const { loaded, people: all, colors } = usePeople(), times = useList<AccessTime>('access');
   const [edit, setEdit] = useState<Time | 'new' | null>(null);
   const [who, setWho] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  if (!all || !times) return null;
-  const people = all.filter((p) => !p.gone).sort((a, b) => +!!a.name - +!!b.name || (a.name && b.name ? a.name.localeCompare(b.name) : b.lastAt - a.lastAt));
-  const names = (a: AccessTime) => people.filter((p) => p.name && a.people.includes(p.id)).map((p) => p.name).join(', ') || 'Nobody yet';
+  if (!loaded || !times) return null;
+  // Anyone without a name waits under Sort faces.
+  const people = all.filter((p) => p.name).sort((a, b) => a.name!.localeCompare(b.name!));
+  const names = (a: AccessTime) => people.filter((p) => a.people.includes(p.id)).map((p) => p.name).join(', ') || 'Nobody yet';
   const person = people.find((p) => p.id === who);
   const save = (f: Promise<unknown>) => { setErr(null); f.catch(() => setErr("Couldn't save that. Try again.")); };
   return (
@@ -39,27 +38,31 @@ export function AccessSettings({ now }: { now: number }) {
       <p className="note">{times.length ? 'Their face opens the door during these times. Outside them it never does.' : 'Let someone in by their face at set times, such as Mondays 6:30 to 10 PM.'}</p>
       <div className="glabel">People at the door</div>
       <div className="group" data-testid="people">
+        <button className="line" onClick={() => setSorting(true)}>
+          <span className="grow"><span className="k">Sort faces</span><span className="ks">{unsorted ? `${unsorted} the home PC isn't sure about` : 'Nothing to sort'}</span></span>
+          <span className="chev" aria-hidden>›</span>
+        </button>
         {people.map((p) => (
           <button className="line" key={p.id} onClick={() => setWho(p.id)}>
-            <Face path={p.pic} />
-            <span className="grow"><span className="k">{p.name ?? 'Who is this?'}</span>
-              <span className={`ks ${p.mixed ? 'warn' : ''}`}>{p.name ? waitingFor(p) ?? 'Ready for access times' : `Seen ${p.visits} times, last ${ago(p.lastAt, now)}`}</span></span>
+            <Face path={p.pic} color={colors.get(p.id)} />
+            <span className="grow"><span className="k">{p.name}</span>
+              <span className={`ks ${p.mixed ? 'warn' : ''}`}>{waitingFor(p) ?? 'Ready for access times'} · seen {ago(p.lastAt, now)}</span></span>
             <span className="chev" aria-hidden>›</span>
           </button>
         ))}
-        {!people.length && <div className="note">Nobody yet. People show up here after their second visit.</div>}
       </div>
-      <p className="note">The home PC groups faces by itself. Anyone without a name is forgotten after 30 days. A name alone never opens the door.</p>
+      <p className="note">The home PC learns faces by itself and asks about the rest under Sort faces. Faces nobody sorts are deleted after 30 days. A name alone never opens the door.</p>
+      {sorting && <SortFaces faces={faces} people={people} colors={colors} onClose={() => setSorting(false)} />}
       {err && <p className="note err" role="status">{err}</p>}
-      {edit && <TimeSheet t={edit === 'new' ? null : edit} people={people.filter((p) => p.name)} save={save} onClose={() => setEdit(null)} />}
-      {person && <PersonSheet p={person} names={people.filter((p) => p.name && p.id !== person.id).map((p) => p.name!)} save={save} onClose={() => setWho(null)} />}
+      {edit && <TimeSheet t={edit === 'new' ? null : edit} people={people} save={save} onClose={() => setEdit(null)} />}
+      {person && <PersonSheet p={person} color={colors.get(person.id)} names={people.filter((p) => p.id !== person.id).map((p) => p.name!)} save={save} onClose={() => setWho(null)} />}
     </>
   );
 }
 
-function Face({ path }: { path: string | null }) {
+function Face({ path, color }: { path: string | null; color?: string }) {
   const f = useFileUrl(path);
-  return <span className="face" style={f.url ? { backgroundImage: `url("${f.url}")` } : undefined} aria-hidden />;
+  return <span className="face" style={{ backgroundImage: f.url ? `url("${f.url}")` : undefined, boxShadow: color ? `0 0 0 2px var(--card), 0 0 0 4px ${color}` : undefined }} aria-hidden />;
 }
 function Sheet({ title, id, onClose, children }: { title: string; id: string; onClose: () => void; children: ReactNode }) {
   return (
@@ -113,18 +116,20 @@ function TimeSheet({ t, people, save, onClose }: { t: Time | null; people: Perso
   );
 }
 
-function PersonSheet({ p, names, save, onClose }: { p: Person; names: string[]; save: (f: Promise<unknown>) => void; onClose: () => void }) {
+function PersonSheet({ p, color, names, save, onClose }: { p: Person; color?: string; names: string[]; save: (f: Promise<unknown>) => void; onClose: () => void }) {
   const [name, setName] = useState(p.name ?? '');
   const [sure, setSure] = useState(false);
   const f = useFileUrl(p.pic);
   const set = (n: string) => { const c = n.trim(); if (c && c !== p.name) save(updateDoc(doc(db, 'people', p.id), { name: c })); onClose(); };
   const same = names.find((n) => n.toLowerCase() === name.trim().toLowerCase());
   return (
-    <Sheet title={p.name ?? 'Who is this?'} id="person-sheet" onClose={onClose}>
+    <Sheet title={p.name!} id="person-sheet" onClose={onClose}>
       <div className="faces">{f.url && <img src={f.url} alt="Pictures from the doorbell" onError={f.failed} />}</div>
       <input className="namebox" value={name} maxLength={40} placeholder="Name" aria-label="Name" autoCapitalize="words" autoComplete="off" enterKeyHint="done" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') set(name); }} />
-      {!p.name && names.length > 0 && <div className="chips in">{names.map((n) => <button key={n} onClick={() => setName(n)} className={same === n ? 'on' : ''}>{n}</button>)}</div>}
       {same && <p className="lead">These pictures will be added to {same}. Check that every one is them.</p>}
+      <div className="swatches" role="radiogroup" aria-label="Color">
+        {PALETTE.map((c, i) => <button key={c} role="radio" aria-checked={c === color} aria-label={COLOR_NAMES[i]} style={{ background: c }} className={c === color ? 'on' : ''} onClick={() => save(updateDoc(doc(db, 'people', p.id), { color: c }))} />)}
+      </div>
       <button className="btn primary" disabled={!name.trim()} onClick={() => set(name)}>Save</button>
       <button className="link danger" onClick={() => { if (!sure) { setSure(true); return; } save(updateDoc(doc(db, 'people', p.id), { gone: true })); onClose(); }}>{sure ? 'Tap again to delete their pictures' : 'Remove this person'}</button>
     </Sheet>

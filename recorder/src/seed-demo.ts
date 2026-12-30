@@ -14,7 +14,7 @@ const mode = process.argv[2] ?? 'fresh';
 const store = new Store({ projectId: 'demo-porch', bucket: 'demo-porch.appspot.com' });
 const auth = getAuth(getApps().find((a) => a.name === 'porch-demo-porch'));
 
-for (const c of ['events', 'status', 'members', 'snaps', 'people', 'access']) for (const d of (await store.db.collection(c).get()).docs) await store.db.recursiveDelete(d.ref);
+for (const c of ['events', 'status', 'members', 'snaps', 'people', 'access', 'faces']) for (const d of (await store.db.collection(c).get()).docs) await store.db.recursiveDelete(d.ref);
 for (const [email, name, member] of [['household@krystade-porch.firebaseapp.com', 'Household', true], ['alice@example.com', 'Alice', true], ['bob@example.com', 'Bob', true], ['stranger@example.com', 'Stranger', false]] as const) {
   const u = await auth.getUserByEmail(email).catch(() => auth.createUser({ email, password: 'porch-test-1', displayName: name }));
   await auth.updateUser(u.uid, { password: 'porch-test-1' });
@@ -34,7 +34,7 @@ const sofar = (f: number) => today.getTime() + Math.floor((now - 60_000 - today.
 const yday = (h: number, m: number) => { const d = new Date(today); d.setDate(d.getDate() - 1); d.setHours(h, m); return d.getTime(); };
 const evs = [
   { kind: 'ring', at: sofar(0.3), status: 'ready', tags: ['person', 'voices'], transcript: 'Hi, is Alex home? I brought the charger back.' },
-  { kind: 'motion', at: sofar(0.7), status: 'ready', tags: ['person', 'package'], names: ['Sam'], description: 'Sam leaves a box by the door.' },
+  { kind: 'motion', at: sofar(0.7), status: 'ready', tags: ['person', 'package'], names: ['Sam'], people: ['p-sam', 'p-alex'], description: 'Sam leaves a box by the door.' },
   { kind: 'motion', at: now - 20_000, status: 'recording', tags: [] },
   { kind: 'ring', at: yday(18, 15), status: 'ready', tags: ['person'] },
   { kind: 'motion', at: yday(12, 40), status: 'ready', tags: ['knock'] },
@@ -46,7 +46,7 @@ for (const e of evs) {
   const clip = e.status === 'ready' ? await store.upload(`events/${id}/clip.mp4`, clipFile, 'video/mp4') : null;
   await store.createEvent(id, { kind: e.kind, at: e.at, camera: 'Front Door', cameraId: 'fake-1', status: e.status, tags: [...e.tags], snapshot, clip,
     ...(e.status === 'ready' ? { durationS: 30, bytes: 6_200_000 } : {}), ...('error' in e ? { error: e.error } : {}), ...('unusual' in e ? { unusual: true } : {}), ...('transcript' in e ? { transcript: e.transcript } : {}),
-    ...('names' in e ? { names: [...e.names], description: e.description } : {}) });
+    ...('names' in e ? { names: [...e.names], people: [...e.people], description: e.description } : {}) });
 }
 // Hourly snapshots: yesterday 8 AM to 8 PM (13), so the e2e count is fixed.
 const snapPath = await store.upload('snaps/demo.jpg', snap, 'image/jpeg');
@@ -58,7 +58,7 @@ const demo = (name: string | null, visits: number, more: number, days: number) =
 await store.db.doc('people/p-sam').set(demo('Sam', 12, 0, 1));
 await store.db.doc('people/p-alex').set(demo('Alex', 7, 0, 3));
 await store.db.doc('people/p-robin').set(demo('Robin', 3, 2, 9));
-await store.db.doc('people/p-new').set(demo(null, 3, 2, 2));
+for (const [i, guess] of ['p-sam', 'p-sam', 'p-alex', null, null, null].entries()) await store.db.doc(`faces/f${i}`).set({ at: now - (i + 1) * 3_600_000, event: 'demo', pic: face, guess, n: 2, to: null });
 await store.db.doc('access/a1').set({ days: [1], from: 1110, to: 1320, people: ['p-sam', 'p-alex'], on: true });
 await store.db.doc('status/storage').set({ at: now, rollingBytes: 1_240_000_000, keptBytes: 41_000_000, limitBytes: 3e9, keptLimitBytes: 1e9, oldestAt: yday(18, 15) - 18 * 86_400_000 });
 console.log(`seeded ${evs.length} events (${mode})`);

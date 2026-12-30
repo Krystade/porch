@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { allowedNow, covers, readAccess, type AccessTime } from '../src/access.ts';
 import { PeopleBook, type BookDeps } from '../src/people-book.ts';
-import { KEEP_DAYS, READY, addVisit, countVisits, group, notReady, sameAs, type Person, type Seen } from '../src/people.ts';
+import { cosine } from '../src/faces.ts';
+import { KEEP_DAYS, READY, addVisit, countVisits, group, notReady, profileOf, sameAs, sift, tracks, type Person, type Pic } from '../src/people.ts';
 import { AGAIN_MS, DoorDecision } from '../src/residents.ts';
 
 let seed = 7;
@@ -13,13 +14,16 @@ const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647
 const face = () => Array.from({ length: 64 }, rnd);
 const near = (f: number[], much = 0.4) => f.map((x) => x + rnd() * much);
 const tile = new Uint8Array(160 * 160 * 3);
-const clip = (f: number[], n = 4): Seen[] => Array.from({ length: n }, () => ({ v: near(f), tile }));
+/** Someone standing at `x` for n pictures, half a second apart. */
+const clip = (f: number[], n = 4, x = 0, w = 100, t0 = 0): Pic[] => Array.from({ length: n }, (_, i) => ({ v: near(f), tile, t: t0 + i / 2, x: x + i, y: 0, w, h: w, score: 0.9 }));
+/** The same person, hard to make out: some of their face, most of it something else. */
+const hard = (f: number[], seed2: number[]) => f.map((v, i) => v * 0.35 + seed2[i]);
 const DAY = 86_400_000, A = face(), B = face(), C = face();
 const person = (name: string | null, f: number[], visits: number): Person => { const p: Person = { id: name ?? 'x', name, visits: [] }; for (let i = 0; i < visits; i++) addVisit(p, { event: `${name}${i}`, at: i * DAY, n: 4, mean: near(f) }); return p; };
 
 describe('grouping', () => {
   it('tells two people in one clip apart, finds the known one, and ignores a passing glimpse', () => {
-    const g = group([...clip(A), ...clip(B), ...clip(C, 2)], [person('Sam', A, 3)]);
+    const g = group([...clip(A), ...clip(B, 4, 500), ...clip(C, 2, 900)], [person('Sam', A, 3)]);
     expect(g.map((x) => [x.name, x.pics.length])).toEqual([['Sam', 4], [null, 4]]);
   });
   it('counts clips close together as one visit', () => {
@@ -36,8 +40,30 @@ describe('grouping', () => {
   });
 });
 
+describe('following a face through a clip', () => {
+  const sam = () => person('Sam', A, 3), alex = () => person('Alex', B, 3);
+  it('keeps two people standing apart in two tracks, and does not join pictures far apart in time', () => {
+    const l = [...clip(A), ...clip(B, 4, 300), ...clip(A, 2, 0, 100, 9)].sort((a, b) => a.t - b.t);
+    expect(tracks(l).map((t) => t.length)).toEqual([4, 4, 2]);
+  });
+  it('someone recognized in part of it is them all the way: the hard pictures teach their looks', () => {
+    const s = sam(), turned = clip(hard(A, C), 3, 2, 100, 2), r = sift([...clip(A), ...turned], [s, alex()]);
+    expect([[...r.present], r.looks.map((x) => [x.person, x.pics.length]), r.unsure]).toEqual([[s], [[s, 3]], []]);
+  });
+  it('learns nothing when somebody else on file comes close, or on a single lucky match', () => {
+    const s = sam(), unit = (v: number[]) => { const n = Math.hypot(...v); return v.map((x) => x / n); }, b = unit([...profileOf(alex())]), k = C.reduce((n, x, i) => n + x * b[i], 0);
+    const rest = unit(C.map((x, i) => x - k * b[i])), between = rest.map((x, i) => x * Math.sqrt(1 - 0.4 ** 2) + b[i] * 0.4);   // 0.4 like Alex
+    expect(sift([...clip(A), ...clip(A, 3, 2, 100, 2).map((x) => ({ ...x, v: between }))], [s, alex()]).looks).toEqual([]);
+    expect(sift([...clip(A, 1), ...clip(hard(A, C), 3, 2, 100, 0.5)], [s, alex()]).looks).toEqual([]);
+  });
+  it('asks about whoever nobody matches: one picture each, not a small glimpse', () => {
+    const r = sift([...clip(C), ...clip(B, 1, 500, 45)], [sam()]);
+    expect([r.present.size, r.unsure.map((g) => g.pics.length)]).toEqual([0, [4]]);
+  });
+});
+
 it('an unnamed group that looks like someone on file is them; two named people never are', () => {
-  const side = A.map((x, i) => x + B[i] * 0.9), sam = person('Sam', A, 3), odd = person(null, side, 1), jo = person('Jo', side, 1);
+  const side = A.map((x, i) => x + B[i] * 0.6), sam = person('Sam', A, 3), odd = person(null, side, 1), jo = person('Jo', side, 1);
   expect(sameAs([sam, odd, person('Kim', C, 2)])).toMatchObject({ from: odd, into: sam });
   expect(sameAs([sam, jo, person(null, C, 1)])).toBeNull();
 });
@@ -46,20 +72,23 @@ describe('the book', () => {
   const dir = mkdtempSync(join(tmpdir(), 'porch-people-t-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   function book(sub: string, anchors: BookDeps['anchors'] = []) {
-    const docs = new Map<string, any>(), files = new Set<string>(), moved: string[][] = [];
+    const docs = new Map<string, any>(), files = new Set<string>(), moved: string[][] = [], tray = new Map<string, any>(), tags: Record<string, string[]> = {};
     const make = () => new PeopleBook({ dir: join(dir, sub), anchors, log: () => {}, save: async (id, d) => docs.set(id, { ...docs.get(id), ...d }), drop: async (id) => docs.delete(id),
+      tag: async (e, ids) => { tags[e] = [...new Set([...tags[e] ?? [], ...ids])]; }, ask: async (id, d) => { tray.set(id, d); }, asked: async (id) => { tray.delete(id); },
       moved: async (a, b) => { moved.push([a, b]); }, upload: async (p, j) => { expect(j.length).toBeGreaterThan(100); files.add(p); }, remove: async (p) => files.delete(p) });
-    return { b: make(), docs, files, moved, again: make };
+    return { b: make(), docs, files, moved, tray, tags, again: make };
   }
-  it('shows someone new once they come back; a name sticks through later visits and a restart', async () => {
+  it('someone new waits to be sorted, as one picture however often they come; a name sticks through later visits and a restart', async () => {
     const t = book('a');
     await t.b.learn('e1', 0, clip(A));
-    expect(t.docs.size).toBe(0);
     await t.b.learn('e2', DAY, clip(A));
-    const [[id, d]] = [...t.docs];
-    expect(d).toMatchObject({ name: null, visits: 2, ready: false, more: READY - 2 });
-    t.docs.get(id).name = 'Sam';   // typed in the app
-    await t.b.name(id, 'Sam');
+    expect([t.docs.size, t.tray.size]).toEqual([0, 1]);
+    const [[tile, d]] = [...t.tray];
+    expect(d).toMatchObject({ guess: null, to: null, event: 'e1' });
+    await t.b.sort(tile, 'new', ' Sam ');
+    const [[id, p]] = [...t.docs];
+    expect(p).toMatchObject({ name: 'Sam', visits: 2, ready: false, more: READY - 2 });
+    expect([t.tray.size, t.tags]).toEqual([0, { e1: [id], e2: [id] }]);   // both visits show the name
     const b = t.again();
     for (let i = 2; i < READY; i++) await b.learn(`e${i + 1}`, i * DAY, clip(A));
     await b.learn('e1', 0, clip(B));   // already filed
@@ -83,17 +112,58 @@ describe('the book', () => {
   it('two groups given one name become one person, and their access times follow', async () => {
     const t = book('c');
     for (const [e, f, at] of [['a1', A, 0], ['a2', A, DAY], ['b1', B, 2 * DAY], ['b2', B, 3 * DAY]] as const) await t.b.learn(e, at, clip([...f]));
-    const [x, y] = [...t.docs.keys()];
-    await t.b.name(x, 'Sam'); await t.b.name(y, 'sam ');
-    expect([t.moved, [...t.docs.keys()], t.docs.get(x).visits, t.files.size]).toEqual([[[y, x]], [x], 4, 1]);
+    const [x, y] = t.b.people.map((p) => p.id), [i, j] = [...t.tray.keys()];
+    await t.b.sort(i, 'new', 'Sam'); await t.b.sort(j, 'new', 'sam ');
+    // The second face is nothing like the first: it is kept, but never counts toward face alone.
+    expect([t.moved, [...t.docs.keys()], t.docs.get(x).visits, t.b.people[0].looks?.length, t.tray.size, t.files.size]).toEqual([[[y, x]], [x], 2, 2, 0, 1]);
+    expect(cosine(profileOf(t.b.people[0]), A)).toBeGreaterThan(0.9);
+  });
+  it('dropping a face on someone names that visit; a clear picture that agrees is a visit, any other only a look', async () => {
+    const t = book('f', [{ name: 'Jo', face: A }]);
+    await t.b.learn('e1', 0, clip(A));
+    const jo = t.b.people[0].id;
+    await t.b.learn('e2', DAY, clip(hard(A, C), 2));
+    const [[tile, d]] = [...t.tray];
+    expect([d.guess, t.tags.e2]).toEqual([expect.toSatisfy((g) => g === jo || g === null), undefined]);
+    await t.b.sort(tile, jo);
+    expect([t.tray.size, t.tags.e2, t.docs.get(jo).visits, t.b.people[0].looks?.length]).toEqual([0, [jo], 1, 1]);
+    expect(t.b.grown('Jo', A).length).toBe(2);
+    expect(t.b.grown('Jo', B)).toEqual([]);   // not who enrolled: nothing learned counts
+    expect(t.b.faces(new Set([jo]))[0].allowed).toBe(false);
+  });
+  it('Ring naming one person is the guess for a face it cannot tell', async () => {
+    const t = book('g', [{ name: 'Jo', face: A }]);
+    await t.b.learn('e1', 0, clip(A));
+    await t.b.learn('e2', DAY, clip(C, 2), ['jo']);
+    await t.b.learn('e3', DAY, clip(B, 2), ['jo', 'Sam']);
+    expect([...t.tray.values()].map((d) => d.guess)).toEqual([t.b.people[0].id, null]);
+  });
+  it('throwing a face away forgets the whole group; one dropped on somebody since removed is asked again', async () => {
+    const t = book('h');
+    await t.b.learn('e1', 0, clip(A)); await t.b.learn('e2', DAY, clip(B, 2));
+    const [a, b] = [...t.tray.keys()];
+    await t.b.sort(b, 'gone-person');
+    expect(t.tray.get(b)).toMatchObject({ to: null });
+    await t.b.sort(a, 'no'); await t.b.sort(b, 'no'); await t.b.sort(b, 'no');
+    expect([t.tray.size, t.files.size, t.b.people]).toEqual([0, 0, []]);
+    expect(readdirSync(join(dir, 'h')).filter((f) => f.endsWith('.rgb'))).toEqual([]);
+  });
+  it('a clip filed before there was a tray is gone through once more, without counting its visit twice', async () => {
+    const t = book('i', [{ name: 'Jo', face: A }]);
+    await t.b.learn('e1', 0, clip(A));
+    const b = t.again();
+    (b as any).sifted = {};
+    await b.learn('e1', 0, [...clip(A), ...clip(B, 2, 700)]);
+    expect([b.people.map((p) => p.visits.map((v) => v.n)), t.tray.size, b.knows('e1')]).toEqual([[[4]], 1, true]);
   });
   it('forgets who was removed, and strangers after a while, pictures included', async () => {
     const t = book('d');
     await t.b.learn('e1', 0, clip(A)); await t.b.learn('e2', DAY, clip(A)); await t.b.learn('f1', DAY, clip(B));
+    await t.b.sort([...t.tray.keys()][0], 'new', 'Sam');
     await t.b.forget([...t.docs.keys()][0]);
-    expect([t.docs.size, t.files.size, t.b.people.length]).toEqual([0, 0, 1]);
+    expect([t.docs.size, t.files.size, t.tray.size, t.b.people.length]).toEqual([0, 1, 1, 1]);   // the other one still waits to be sorted
     await t.b.tidy((KEEP_DAYS + 2) * DAY);
-    expect(t.b.people).toEqual([]);
+    expect([t.b.people, t.tray.size, t.files.size]).toEqual([[], 0, 0]);
     expect(readdirSync(join(dir, 'd')).filter((f) => f.endsWith('.rgb'))).toEqual([]);
     expect(existsSync(join(dir, 'd', 'people.json'))).toBe(true);
   });
@@ -132,6 +202,13 @@ describe('a face alone', () => {
     see(d, A, 0);
     expect(see(d, A, 2000, 9)).not.toContain(true);
     expect(see(d, A, 2000 + AGAIN_MS)).toContain(true);
+  });
+  it('what was learned since enrolling opens with the phone, never without it', () => {
+    const look = hard(A, C), r = [{ name: 'Sam', face: A, confirmed: true, phone: { ip: '192.0.2.1', mac: '02' } }];
+    const plain = new DoorDecision(r, () => []), d = new DoorDecision(r, () => who(true), () => [look]);
+    plain.phone('Sam', 0); expect(see(plain, look, 0, 9)).not.toContain(true);
+    expect(see(d, look, 0, 9)).not.toContain(true);
+    d.phone('Sam', 20_000); expect(see(d, look, 20_000)).toEqual([false, false, true]);
   });
   it('a resident without their phone still gets in during their own time, and still not outside it', () => {
     const r = [{ name: 'Sam', face: A, confirmed: true, phone: { ip: '192.0.2.1', mac: '02' } }];

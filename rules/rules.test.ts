@@ -305,15 +305,25 @@ describe('people and access times', () => {
     const db = household().firestore();
     await assertSucceeds(getDoc(doc(db, 'people/p1')));
     await assertSucceeds(getBytes(ref(household().storage(), 'people/x.jpg')));
-    for (const x of [{ name: 'Sam' }, { name: 'Alex' }, { gone: true }]) await assertSucceeds(setDoc(doc(db, 'people/p1'), x, { merge: true }));
+    for (const x of [{ name: 'Sam' }, { name: 'Alex' }, { color: '#3DD68C' }, { gone: true }]) await assertSucceeds(setDoc(doc(db, 'people/p1'), x, { merge: true }));
   });
   it('nobody can say someone is ready, add people, or give a silly name; strangers see nothing', async () => {
     await seed();
     const db = household().firestore();
-    for (const x of [{ ready: true }, { more: 0 }, { name: '' }, { name: 'x'.repeat(41) }, { name: 5 }, { gone: 'yes' }]) await assertFails(setDoc(doc(db, 'people/p1'), x, { merge: true }));
+    for (const x of [{ ready: true }, { more: 0 }, { name: '' }, { name: 'x'.repeat(41) }, { name: 5 }, { gone: 'yes' }, { color: 'url(x)' }]) await assertFails(setDoc(doc(db, 'people/p1'), x, { merge: true }));
     await assertFails(setDoc(doc(db, 'people/new'), p));
     await assertFails(uploadBytes(ref(household().storage(), 'people/y.jpg'), new Uint8Array([1])));
     for (const c of [stranger(), visitor()]) { await assertFails(getDoc(doc(c.firestore(), 'people/p1'))); await assertFails(getBytes(ref(c.storage(), 'people/x.jpg'))); await assertFails(getDoc(doc(c.firestore(), 'access/a1'))); await assertFails(setDoc(doc(c.firestore(), 'access/a1'), a)); }
+  });
+  it('a member says who a face is, or takes it back; nothing else about it, and nobody outside', async () => {
+    await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'faces/f1'), { at: 1, event: 'e', pic: 'people/face-f1.jpg', guess: null, n: 2, to: null }));
+    const db = household().firestore();
+    await assertSucceeds(getDoc(doc(db, 'faces/f1')));
+    for (const x of [{ to: 'p1' }, { to: 'new', name: 'Kim' }, { to: null }, { to: 'no' }]) await assertSucceeds(setDoc(doc(db, 'faces/f1'), x, { merge: true }));
+    for (const x of [{ to: 5 }, { to: 'x'.repeat(41) }, { to: 'new', name: 'x'.repeat(41) }, { guess: 'p1' }, { pic: 'x' }]) await assertFails(setDoc(doc(db, 'faces/f1'), x, { merge: true }));
+    await assertFails(setDoc(doc(db, 'faces/f2'), { to: 'p1' }));
+    await assertFails(deleteDoc(doc(db, 'faces/f1')));
+    for (const c of [stranger(), visitor()]) { await assertFails(getDoc(doc(c.firestore(), 'faces/f1'))); await assertFails(setDoc(doc(c.firestore(), 'faces/f1'), { to: 'p1' }, { merge: true })); }
   });
   it('a member keeps access times, in the right shape only', async () => {
     const db = household().firestore();

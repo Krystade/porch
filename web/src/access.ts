@@ -1,6 +1,6 @@
 // Access times and the people in them. Pure, so it is unit-tested. The PC decides (recorder/src/access.ts, people.ts).
 export interface AccessTime { days: number[]; from: number; to: number; people: string[]; on: boolean }
-export interface PersonInfo { name: string | null; visits: number; lastAt: number; pic: string | null; ready: boolean; more: number; mixed: boolean; gone?: boolean }
+export interface PersonInfo { name: string | null; visits: number; lastAt: number; pic: string | null; ready: boolean; more: number; mixed: boolean; gone?: boolean; color?: string }
 
 const LONG = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
 const SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];

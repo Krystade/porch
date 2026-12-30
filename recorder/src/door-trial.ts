@@ -49,7 +49,7 @@ const book = once ? null : servePeople(store, engine, { dir: paths.people, ancho
 const named = () => book?.faces(allowedNow(times, new Date())) ?? [];
 const timed = () => named().some((p) => p.allowed);
 if (!once) store.db.collection('access').onSnapshot((s) => { times = s.docs.map((d) => readAccess(d.data())).filter((t) => t !== null); }, (e) => { times = []; log(`access times can't be read: ${e.message}`); });
-const door = new DoorDecision(residents, named);
+const door = new DoorDecision(residents, named, (r) => book?.grown(r.name, r.face) ?? []);
 const isLocked = async () => (await lockStatus(await accessToken())).find((l) => l.id === doorSwitch().lockId)?.locked ?? null;
 /** What the app shows, in status/door. Written one at a time, so an older picture never lands on a newer one. */
 const shown: { locked: boolean | null; lockedAt: number; last?: { who: string; at: number }; answer?: { id: string; result: DoorAnswer } } = { locked: null, lockedAt: 0 };

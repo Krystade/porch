@@ -1,5 +1,5 @@
 // Mockup B: the selected visit plays at the top, a 24 h strip shows when things happened, the day's list below.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { useDayEvents, useFileUrl, useNow, useStorageStatus, fmtBytes, useOffline, useAfter, type Live, type FileUrl } from './data';
@@ -12,21 +12,9 @@ import { RECORDER_STALE_MS } from './config';
 import type { PorchEvent, RecorderStatus } from './types';
 import { Search } from './Search';
 import { DoorBar, type DoorCtl } from './DoorControls';
-import { useMode, useDaySnaps, type Snap as SnapDoc } from './data';
-
-const kindName = (k: PorchEvent['kind']) => (k === 'ring' ? 'Ring' : 'Motion');
-const TAG_NAMES: Record<string, string> = { person: 'Person', package: 'Package', vehicle: 'Vehicle', animal: 'Animal', knock: 'Knock', dog: 'Dog', voices: 'Voices', shouting: 'Shouting', glass: 'Glass breaking' };
-/** Sounds heard in the clip, in the order they matter. */
-const SOUND_TAGS = ['knock', 'shouting', 'glass', 'dog'];
-/** "Sam", "Sam · package", "Person", "Person · package": named faces (Ring Familiar Faces) beat the generic label. */
-export const who = (e: PorchEvent) => {
-  const t = e.tags ?? [];
-  const names = e.names ?? [];
-  const parts = names.length ? [names.join(' & ')] : t.includes('person') ? ['Person'] : [];
-  for (const k of ['package', 'vehicle', 'animal']) if (t.includes(k)) parts.push(parts.length ? k : TAG_NAMES[k]);
-  for (const k of SOUND_TAGS) if (t.includes(k)) parts.push(parts.length ? TAG_NAMES[k].toLowerCase() : TAG_NAMES[k]);
-  return parts.length ? parts.join(' · ') : null;
-};
+import { useMode, useDaySnaps, usePeople, type Person, type Snap as SnapDoc } from './data';
+import { visitColor, whoIn } from './colors';
+import { kindName, titleOf } from './visits';
 
 export function recorderState(s: RecorderStatus | null, now: number) {
   if (!s) return { online: false, since: null as number | null };
@@ -55,6 +43,8 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
   const [searching, setSearching] = useState(false);
   const [mode] = useMode();
   const snaps = useDaySnaps(day, nextDay(day));
+  const { people, colors } = usePeople();
+  const colorOf = (e: PorchEvent) => visitColor(whoIn(e, people), colors);
   const [still, setStill] = useState<SnapDoc | null>(null);
 
   // A push opened the app with ?e=<id>: jump to that event's day.
@@ -64,7 +54,7 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
     if (m) setDay(startOfDay(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6])));
   }, []);
 
-  if (searching) return <Search onClose={() => setSearching(false)} onPick={(e) => { setDay(startOfDay(e.at)); setSel(e.id); setSearching(false); window.scrollTo({ top: 0 }); }} />;
+  if (searching) return <Search people={people} colors={colors} onClose={() => setSearching(false)} onPick={(e) => { setDay(startOfDay(e.at)); setSel(e.id); setSearching(false); window.scrollTo({ top: 0 }); }} />;
   return (
     <div className="activity">
       <div className="top">
@@ -110,8 +100,8 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
         </div>
         <div className="lane">
           {events?.map((e) => (
-            <button key={e.id} className={`tick ${e.kind} ${cur?.id === e.id ? 'sel' : ''}`} style={{ left: `${dayPct(e.at)}%` }}
-              aria-label={`${kindName(e.kind)} at ${clock(e.at)}`} onClick={() => { setSel(e.id); setStill(null); }} />
+            <button key={e.id} className={`tick ${cur?.id === e.id ? 'sel' : ''}`} style={{ left: `${dayPct(e.at)}%`, background: colorOf(e) }}
+              aria-label={`${titleOf(e, people).title} at ${clock(e.at)}`} onClick={() => { setSel(e.id); setStill(null); }} />
           ))}
           {day === today && <i className="now" style={{ left: `${dayPct(now)}%` }} />}
         </div>
@@ -125,12 +115,12 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
           </div>
         </div>
       )}
-      <div className="list" data-testid="list" data-state={list}>
+      <div className="list cards" data-testid="list" data-state={list}>
         {list === 'loading' && <><Skeleton /><Skeleton /><Skeleton />{slow && <Retry msg="Still loading. Check your connection." onRetry={ev.retry} />}</>}
         {list === 'error' && <Retry msg="Couldn't load visits." why={ev.error} onRetry={ev.retry} />}
         {list === 'offline-empty' && <Retry msg="No visits saved on this phone for this day. They'll show when you're back online." onRetry={ev.retry} />}
         {list === 'empty' && <div className="empty">{day === today ? 'Nobody has come by today.' : 'Nobody came by this day.'}</div>}
-        {events?.map((e) => <Row key={e.id} e={e} sel={cur?.id === e.id} onClick={() => { setSel(e.id); setStill(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
+        {events?.map((e) => <Row key={e.id} e={e} people={people} color={colorOf(e)} sel={cur?.id === e.id} onClick={() => { setSel(e.id); setStill(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
       </div>
       {cur && <p className="foot">{ago(cur.at, now)} · {cur.kept ? 'kept until someone un-keeps it' : 'oldest clips go first when space runs low'}</p>}
     </div>
@@ -246,17 +236,17 @@ function KeepButton({ e }: { e: PorchEvent }) {
   );
 }
 
-function Row({ e, sel, onClick }: { e: PorchEvent; sel: boolean; onClick: () => void }) {
-  const w = who(e);
+function Row({ e, people, color, sel, onClick }: { e: PorchEvent; people: Person[]; color: string; sel: boolean; onClick: () => void }) {
+  const { title, known, more } = titleOf(e, people);
   const sub = e.status === 'recording' ? <><span className="spin" />Recording…</>
     : e.status === 'failed' ? <>Clip didn't save</>
     : e.status === 'missed' ? <>Not saved · recorder was off</>
-    : <>{fmtDur(e.durationS)}{w ? ` · ${w}` : ''}</>;
+    : <>{[...more, fmtDur(e.durationS)].filter(Boolean).join(' · ')}</>;
   return (
-    <button className={`row ${sel ? 'sel' : ''}`} onClick={onClick} data-testid="event-row">
+    <button className={`vcard ${sel ? 'sel' : ''}`} style={{ '--who': color } as CSSProperties} aria-current={sel || undefined} onClick={onClick} data-testid="event-row">
       <span className="th"><Snap path={e.snapshot} /></span>
       <span className="tx">
-        <span className="t"><span className={`dot ${e.kind}`} />{kindName(e.kind)}{e.unusual && <span className="unusual">Unusual</span>}{e.kept && <svg className="kept-mark" viewBox="0 0 14 16" aria-label="kept"><path d="M2 1.5h10v13l-5-3.6-5 3.6z" fill="currentColor" /></svg>}<span className="time">{clock(e.at)}</span></span>
+        <span className="t"><span className={`nm ${known ? 'known' : ''}`}>{title}</span>{e.unusual && <span className="unusual">Unusual</span>}{e.kept && <svg className="kept-mark" viewBox="0 0 14 16" aria-label="kept"><path d="M2 1.5h10v13l-5-3.6-5 3.6z" fill="currentColor" /></svg>}<span className="time">{clock(e.at)}</span></span>
         <span className="s">{sub}</span>
       </span>
     </button>
@@ -266,7 +256,7 @@ function Row({ e, sel, onClick }: { e: PorchEvent; sel: boolean; onClick: () => 
 export const fmtDur = (s?: number) => (s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '');
 
 function Skeleton() {
-  return <div className="row skel" aria-hidden><span className="th"><span className="snap" /></span><span className="tx"><i /><i /></span></div>;
+  return <div className="vcard skel" aria-hidden><span className="th"><span className="snap" /></span><span className="tx"><i /><i /></span></div>;
 }
 
 function Retry({ msg, why, onRetry }: { msg: string; why?: string | null; onRetry: () => void }) {

@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { clearIndexedDbPersistence, collection, disableNetwork, doc, enableNetwork, onSnapshot, orderBy, query, setDoc, terminate, where, type FirestoreError } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 import { getDownloadURL, ref } from 'firebase/storage';
 import { auth, db, storage } from './firebase';
+import type { PersonInfo } from './access';
+import { colorsOf } from './colors';
 import type { PorchEvent, RecorderStatus, StorageStatus } from './types';
 
 /** A live query: data stays null while loading, an error is kept apart from an empty answer, and fromCache says the
@@ -120,6 +122,19 @@ export function useFileUrl(path?: string | null): FileUrl {
     // The <img>/<video> couldn't load the URL (no connection, or the file is gone).
     failed: () => setSt((o) => ({ url: null, error: o.error ?? 'media' })),
   };
+}
+
+/** Every document in a collection, kept current; null until the first answer. */
+export function useList<T>(name: string): (T & { id: string })[] | null {
+  const [l, setL] = useState<(T & { id: string })[] | null>(null);
+  useEffect(() => onSnapshot(collection(db, name), (s) => setL(s.docs.map((d) => ({ ...(d.data() as T), id: d.id }))), () => setL(null)), [name]);
+  return l;
+}
+export type Person = PersonInfo & { id: string };
+/** The people the home PC knows, and everyone's color. */
+export function usePeople() {
+  const all = useList<PersonInfo>('people');
+  return useMemo(() => { const people = (all ?? []).filter((p) => !p.gone); return { loaded: !!all, people, colors: colorsOf(people) }; }, [all]);
 }
 
 /** Re-renders every `ms` (and when the app comes back to the front) so "x min ago", today and the offline check stay current. */

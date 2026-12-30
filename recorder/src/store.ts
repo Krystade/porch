@@ -10,7 +10,7 @@ export interface EventDoc {
   kind: 'ring' | 'motion'; at: number; camera: string; cameraId: string;
   status: 'recording' | 'ready' | 'failed' | 'missed'; tags: string[];
   snapshot?: string | null; clip?: string | null; durationS?: number; error?: string; endedAt?: number;
-  names?: string[]; description?: string | null; source?: 'ring' | 'porch'; unusual?: boolean; transcript?: string | null;
+  names?: string[]; /** Who our own face groups found, by people/{id} (people-book.ts). */ people?: string[]; description?: string | null; source?: 'ring' | 'porch'; unusual?: boolean; transcript?: string | null;
   bytes?: number; kept?: boolean; keptBy?: string; keptAt?: number;
   /** Ring's own id for the visit (push ding id, active ding id or history event_id), used to spot the same visit twice. */
   ringId?: string;

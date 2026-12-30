@@ -3,6 +3,8 @@ export interface PorchEvent {
   status: 'recording' | 'ready' | 'failed' | 'missed'; tags?: string[];
   snapshot?: string | null; clip?: string | null; durationS?: number; error?: string;
   bytes?: number; kept?: boolean; keptBy?: string;
+  /** Who our own face groups found, by people/{id}. */
+  people?: string[];
   names?: string[]; description?: string | null; unusual?: boolean; transcript?: string | null; source?: 'ring' | 'porch';
 }
 export interface StorageStatus { at: number; rollingBytes: number; keptBytes: number; limitBytes: number; keptLimitBytes: number; oldestAt: number | null }

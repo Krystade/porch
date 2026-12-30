@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { paths } from './config.ts';
 import { cosine } from './faces.ts';
+import { likeness } from './people.ts';
 import { writeAtomic } from './ops.ts';
 
 export interface Resident {
@@ -37,7 +38,9 @@ export class DoorDecision {
   private arrived = new Map<string, number>();
   private hits = new Map<string, number[]>();
   private opened = new Map<string, number>();
-  constructor(private residents: Resident[], private named: () => Named[] = () => []) {}
+  constructor(private residents: Resident[], private named: () => Named[] = () => [],
+    /** What has been learned about a resident since they enrolled. Used with their phone only. */
+    private grown: (r: Resident) => ArrayLike<number>[] = () => []) {}
   phone(name: string, at: number) { this.arrived.set(name, at); }
   /** Whether anyone's phone arrived recently and hasn't been used: otherwise no face could open the door. */
   waiting(at: number) { return [...this.arrived.values()].some((t) => at - t <= ARRIVED_MS); }
@@ -48,7 +51,7 @@ export class DoorDecision {
   }
   private resident(v: ArrayLike<number>, at: number): { name: string | null; score: number; open: boolean } {
     let best: Resident | null = null, score = -1;
-    for (const r of this.residents) if (r.confirmed) { const s = cosine(v, r.face); if (s > score) { best = r; score = s; } }
+    for (const r of this.residents) if (r.confirmed) { const s = likeness(v, [r.face, ...this.grown(r)]); if (s > score) { best = r; score = s; } }
     if (!best || !(score >= MATCH)) return { name: null, score, open: false };
     const recent = [...(this.hits.get(best.name) ?? []).filter((t) => at - t <= WITHIN_MS && t !== at), at];
     this.hits.set(best.name, recent);

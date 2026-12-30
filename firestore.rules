@@ -108,13 +108,23 @@ service cloud.firestore {
         && request.resource.data.at is int;
       allow delete: if false;
     }
-    // People seen at the door, kept by the PC. Members name them or ask for them to be removed, nothing else.
+    // People seen at the door, kept by the PC. Members name them, give them a color or ask for them to be removed, nothing else.
     match /people/{id} {
       allow read: if member();
       allow update: if member()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'gone'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'gone', 'color'])
         && (request.resource.data.name == resource.data.name || (request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 40))
+        && request.resource.data.get('color', '#4DA3FF') in ['#4DA3FF', '#FF9F43', '#3DD68C', '#FF6FAE', '#B18CFF', '#F5CF45', '#39D0D8', '#D9A47A']
         && request.resource.data.get('gone', false) is bool;
+    }
+    // Faces the PC isn't sure of. A member says who each one is ('to': a people id, 'new' with a name, 'no' to throw it
+    // away, null to undo); the PC does the rest and deletes it.
+    match /faces/{id} {
+      allow read: if member();
+      allow update: if member()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['to', 'name'])
+        && (request.resource.data.to == null || (request.resource.data.to is string && request.resource.data.to.size() <= 40))
+        && request.resource.data.get('name', '') is string && request.resource.data.get('name', '').size() <= 40;
     }
     // When someone's face alone opens the door. The PC checks each one again before using it.
     match /access/{id} {

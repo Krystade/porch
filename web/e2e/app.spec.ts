@@ -28,16 +28,16 @@ test("today's visits: newest first, the recording one on top shows it is still r
   const rows = page.getByTestId('event-row');
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toContainText('Recording…');
-  await expect(rows.nth(1)).toContainText('Motion');
-  await expect(rows.nth(1)).toContainText('0:30 · Sam · package');
-  await expect(rows.nth(2)).toContainText('Ring');
+  await expect(rows.nth(1).locator('.nm')).toHaveText('Sam & Alex');   // Ring named Sam, our own face groups Alex
+  await expect(rows.nth(1)).toContainText('Motion · package · 0:30');
+  await expect(rows.nth(2).locator('.nm')).toHaveText('Someone');
   await expect(page.getByTestId('player')).toContainText('Recording — plays when saved');
   await expect(page.getByTestId('recorder-state')).toHaveText('Recorder on · Battery 82%');
   await expect(page.getByRole('alert')).toHaveCount(0);
   await rows.nth(1).click();
   await expect(page.getByTestId('desc')).toHaveText('Sam leaves a box by the door.');
   await rows.nth(2).click();
-  await expect(rows.nth(2)).toContainText('0:30 · Person');
+  await expect(rows.nth(2)).toContainText('Ring · 0:30');
   await expect(page.getByTestId('desc')).toHaveCount(0);
 });
 
@@ -67,9 +67,30 @@ test('yesterday: day nav steps back, a failed clip says why', async ({ page }) =
 test('a tick on the day strip selects that visit', async ({ page }) => {
   await login(page);
   await expect(page.getByTestId('event-row')).toHaveCount(3);
-  await page.locator('.lane .tick.ring').click();
+  await page.locator('.lane').getByRole('button', { name: /^Someone at/ }).click();
   await expect(page.getByTestId('event-row').nth(2)).toHaveClass(/sel/);
   await expect(page.getByTestId('clip')).toHaveAttribute('src', /clip\.mp4/);
+});
+
+test("each person has a color: a visit wears its person's, two people one in between, and picking another changes it", async ({ page, request }) => {
+  const edge = (i: number) => page.getByTestId('event-row').nth(i).evaluate((el) => getComputedStyle(el, '::before').backgroundColor);
+  const tick = () => page.locator('.lane').getByRole('button', { name: /^Sam & Alex at/ }).evaluate((el) => getComputedStyle(el).backgroundColor);
+  await login(page);
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  await expect(page.locator('.nm.known')).toHaveText('Sam & Alex');
+  const both = await edge(1);
+  expect(both).toBe(await tick());
+  expect(await edge(2)).toBe('rgb(142, 142, 147)');   // nobody known
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByTestId('people').getByRole('button', { name: /Sam/ }).click();
+  await page.getByRole('radio', { name: 'Pink' }).click();
+  await expect(page.getByRole('radio', { name: 'Pink' })).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(async () => (await (await request.get(`${FS}/people/p-sam`, { headers: OWNER })).json()).fields.color?.stringValue).toBe('#FF6FAE');
+  await page.getByTestId('person-sheet').getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Activity' }).click();
+  await expect(page.locator('.nm.known')).toHaveText('Sam & Alex');
+  await expect.poll(() => edge(1)).not.toBe(both);
+  for (const own of ['rgb(255, 111, 174)', 'rgb(77, 163, 255)']) expect(await edge(1)).not.toBe(own);
 });
 
 test('keep a clip: the button flips, the row is marked, it survives a reload, and un-keeping works', async ({ page }) => {
@@ -171,6 +192,7 @@ test('mode: picking Home in Settings shows on the Activity header and survives a
   await expect(page.getByTestId('recorder-state')).toContainText('Home');
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('radio', { name: 'Away' }).click();
+  await expect.poll(async () => (await (await page.request.get(`${FS}/status/mode`, { headers: OWNER })).json()).fields.mode.stringValue).toBe('away');   // later tests count on it
   await page.getByRole('button', { name: 'Activity' }).click();
   await expect(page.getByTestId('recorder-state')).not.toContainText('Home');
 });
@@ -255,7 +277,7 @@ test('heard: a ring shows what was said, search finds words and knocks, a knock 
   await page.getByRole('button', { name: 'Knocks' }).click();
   await expect(page.getByTestId('search-hit')).toHaveCount(1);
   await page.getByTestId('search-hit').click();
-  await expect(page.locator('.row.sel')).toContainText('0:30 · Knock');
+  await expect(page.locator('.vcard.sel')).toContainText('Knock');
 });
 
 test('a network failure at login says no connection, not a wrong code', async ({ page }) => {
@@ -477,6 +499,45 @@ test('the front door: two taps or a hold ask the PC to unlock, its answer shows,
   await expect(page.getByTestId('door-bar').getByRole('button')).toBeDisabled();
 });
 
+test('sort faces: select all and a person, undo, drag one, a new name, delete', async ({ page, request }) => {
+  const to = async () => Object.fromEntries((((await (await request.get(`${FS}/faces`, { headers: OWNER })).json()).documents ?? []) as any[]).map((d) => [d.name.split('/').pop(), `${d.fields.to.stringValue ?? ''}${d.fields.name ? ` ${d.fields.name.stringValue}` : ''}`]));
+  await login(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByTestId('people').getByRole('button', { name: /^Sort faces 6/ }).click();
+  const sort = page.getByTestId('sort-faces'), faces = sort.getByTestId('face'), sam = sort.getByRole('region', { name: 'Probably Sam' });
+  await expect(faces).toHaveCount(6);
+  await expect(sort.getByRole('region', { name: 'No idea' }).getByTestId('face')).toHaveCount(3);
+  await expect(sort.getByRole('button', { name: 'Delete' })).toBeDisabled();
+  await sam.getByRole('button', { name: 'Select all' }).click();
+  await expect(sort).toContainText('2 selected. Who is it?');
+  await sort.getByRole('button', { name: 'Sam', exact: true }).click();
+  await expect(sort.getByRole('status')).toContainText('2 pictures added to Sam');
+  await expect(faces).toHaveCount(4);
+  await expect.poll(to).toMatchObject({ f0: 'p-sam', f1: 'p-sam', f2: '' });
+  await sort.getByRole('button', { name: 'Undo' }).click();
+  await expect(faces).toHaveCount(6);
+  await expect.poll(to).toMatchObject({ f0: '', f1: '' });
+  // Hold one and drag it onto Alex; a quick swipe over a face must not pick it up or select it.
+  const box = (l: typeof faces) => l.boundingBox().then((b) => [b!.x + b!.width / 2, b!.y + b!.height / 2] as const);
+  const [x, y] = await box(faces.nth(2)), [bx, by] = await box(sort.getByRole('button', { name: 'Alex', exact: true }));
+  await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x, y - 40, { steps: 3 }); await page.mouse.up();
+  await expect(faces).toHaveCount(6);
+  await page.mouse.move(x, y); await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.move(bx, by, { steps: 6 });
+  await expect(sort.locator('.bucket.over')).toHaveText('Alex');
+  await page.mouse.up();
+  await expect.poll(to).toMatchObject({ f2: 'p-alex' });
+  await faces.last().click();
+  await sort.getByRole('button', { name: 'New' }).click();
+  await sort.getByLabel('Name').fill('Kim');
+  await sort.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(to).toMatchObject({ f5: 'new Kim' });
+  await faces.last().click();
+  await sort.getByRole('button', { name: 'Delete' }).click();
+  await expect.poll(to).toMatchObject({ f4: 'no', f3: '' });
+  await sort.getByRole('button', { name: /Settings/ }).click();
+  await expect(page.getByTestId('people')).toContainText("3 the home PC isn't sure about");
+});
+
 test('access times and people: name someone, add a time for a ready person, switch it off, delete it', async ({ page, request }) => {
   const list = async (c: string) => ((await (await request.get(`${FS}/${c}`, { headers: OWNER })).json()).documents ?? []) as any[];
   await login(page);
@@ -484,15 +545,14 @@ test('access times and people: name someone, add a time for a ready person, swit
   const times = page.getByTestId('access'), people = page.getByTestId('people');
   await expect(times).toContainText('Mondays, 6:30–10 PM');
   await expect(times).toContainText('Alex, Sam');
-  await expect(people.locator('button').first()).toContainText('Who is this?');
-  await people.locator('button').first().click();
+  await people.getByRole('button', { name: /Robin/ }).click();
   await page.getByTestId('person-sheet').getByLabel('Name').fill('Kim');
   await page.getByTestId('person-sheet').getByRole('button', { name: 'Save' }).click();
   await expect(people).toContainText('Kim');
-  await expect(people).not.toContainText('Who is this?');
+  await expect(people).not.toContainText('Robin');
   await page.getByRole('button', { name: 'Add a time' }).click();
   const sheet = page.getByTestId('time-sheet');
-  await expect(sheet.getByRole('checkbox', { name: /Robin/ })).toBeDisabled();   // too few visits
+  await expect(sheet.getByRole('checkbox', { name: /Kim/ })).toBeDisabled();   // too few visits
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toContainText('Pick at least one day.');
   await sheet.getByRole('button', { name: 'Friday' }).click();
