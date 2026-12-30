@@ -64,11 +64,11 @@ input { font:inherit; }
 .daynav button:disabled { color:var(--ter); }
 /* The hours in view, with a gutter each side where visits out of view peek out in their color. */
 .lanerow { display:flex; margin:0 -16px; }
-.lane { flex:1; min-width:0; height:64px; background:#151517; border-radius:10px; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; scrollbar-width:none; user-select:none; -webkit-user-select:none; cursor:pointer; }
+.lane { flex:1; min-width:0; height:64px; background:#151517; border-radius:10px; overflow-x:auto; overflow-y:hidden; overscroll-behavior-x:contain; scrollbar-width:none; user-select:none; -webkit-user-select:none; cursor:pointer; touch-action:pan-x pan-y; }
 .lane::-webkit-scrollbar { display:none; }
 .hoursin { position:relative; height:100%; }
 .hr, .seltime { position:absolute; bottom:5px; transform:translateX(-50%); font-size:11px; line-height:13px; color:var(--sec); font-variant-numeric:tabular-nums; white-space:nowrap; pointer-events:none; }
-.hr.start, .seltime.start { transform:translateX(5px); } .hr.end, .seltime.end { transform:translateX(calc(-100% - 5px)); }
+.hr.start { transform:translateX(5px); } .hr.end { transform:translateX(calc(-100% - 5px)); }
 .hr.under { color:transparent; }
 .seltime { color:#fff; font-weight:600; }
 .hr::before { content:""; position:absolute; left:50%; bottom:18px; height:41px; width:1px; margin-left:-.5px; background:#232326; }

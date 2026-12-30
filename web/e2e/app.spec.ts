@@ -111,6 +111,37 @@ test('the day strip shows part of the day: a visit out of view peeks out beside 
   await expect(noon).toHaveClass(/sel/);
 });
 
+test('pinching the day strip shows more or fewer hours, around the spot between the fingers', async ({ page }) => {
+  await login(page);
+  await page.locator('.daynav button').first().click();
+  await expect(page.getByTestId('event-row')).toHaveCount(3);
+  const lane = page.getByTestId('lane'), night = lane.getByRole('button', { name: /at 8:52 PM/ });
+  await expect(page.getByTestId('peek-earlier')).toHaveAccessibleName('1 earlier');
+  // Playwright has no two-finger touch, so the events are made by hand; `at` is where the middle is, 0 to 1.
+  const pinch = (from: number, to: number, at: number) => lane.evaluate(async (el, [from, to, at]) => {
+    const r = el.getBoundingClientRect(), mid = r.left + r.width * at, y = r.top + 20;
+    const fire = (type: string, gap: number, n = 2) => { const e = new Event(type, { bubbles: true, cancelable: true }); Object.defineProperty(e, 'touches', { value: [{ clientX: mid - gap / 2, clientY: y }, { clientX: mid + gap / 2, clientY: y }].slice(0, n) }); el.dispatchEvent(e); return e.defaultPrevented; };
+    fire('touchstart', from);
+    let held = true;
+    for (let i = 1; i <= 6; i++) { held = fire('touchmove', from + ((to - from) * i) / 6) && held; await new Promise(requestAnimationFrame); }
+    fire('touchend', to, 1);
+    return held;   // the page itself must not zoom
+  }, [from, to, at]);
+  const x = async () => { const b = (await night.boundingBox())!, l = (await lane.boundingBox())!; return (b.x + b.width / 2 - l.x) / l.width; };
+  const was = await x();
+  expect(await pinch(100, 200, was)).toBe(true);   // 6 h to 3 h
+  expect(await x()).toBeCloseTo(was, 1);
+  await expect(page.getByTestId('peek-earlier')).toHaveAccessibleName('2 earlier');
+  await expect(lane.getByText('7:30', { exact: true })).toHaveCount(2);   // morning and evening
+  await pinch(240, 24, 0.5);   // all the way out
+  for (const p of ['peek-earlier', 'peek-later']) await expect(page.getByTestId(p)).toBeDisabled();
+  await expect(lane.getByText('7:30', { exact: true })).toHaveCount(0);
+  expect(await lane.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
+  await page.locator('.daynav button').last().click();   // the zoom stays from day to day
+  await expect(page.getByTestId('day-title')).toHaveText(/^Today/);
+  expect(await lane.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
+});
+
 test("each person has a color: a visit wears its person's, two people one in between, and picking another changes it", async ({ page, request }) => {
   const edge = (i: number) => page.getByTestId('event-row').nth(i).evaluate((el) => getComputedStyle(el, '::before').backgroundColor);
   const tick = () => page.locator('.lane').getByRole('button', { name: /^Sam & Alex at/ }).evaluate((el) => getComputedStyle(el).backgroundColor);
