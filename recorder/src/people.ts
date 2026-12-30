@@ -16,8 +16,9 @@ const SAME = 0.45, SAME_VISIT = 0.5;
 const MAX_VISITS = 40;
 /** Clips closer together than this are one visit. */
 const APART_MS = 30 * 60_000;
-/** Visits a profile needs before it may open the door by itself. */
-export const READY = 5;
+/** Visits a profile needs before it may open the door by itself. Measured 2026-12-30 on three residents at ALONE (0.5): from 3
+ * visits their other clips opened 72 to 94% of the time, from 1 visit 51 to 82%. No clip of anyone else ever did (best 0.41). */
+export const READY = 3;
 
 export const profileOf = (p: Person) => average(p.visits.map((v) => v.mean));
 
