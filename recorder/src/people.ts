@@ -27,7 +27,7 @@ const MAX_UNSURE = 6;
 /** Clips closer together than this are one visit. */
 const APART_MS = 30 * 60_000;
 /** Visits a profile needs before it may open the door by itself. One (Jack, 2026-12-30): fewer visits miss more, they don't
- * let more strangers in, and every visit after it counts too. Measured 2026-12-30 on three residents at ALONE (0.5): from 3
+ * let more strangers in, and every visit after it counts too. Measured 2026-12-30 on three residents at 0.5: from 3
  * visits their other clips opened 72 to 94% of the time, from 1 visit 51 to 82%. No clip of anyone else ever did (best 0.41). */
 export const READY = 1;
 
