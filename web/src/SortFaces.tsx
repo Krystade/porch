@@ -1,4 +1,4 @@
-// Faces the home PC isn't sure of. Tap some (or hold one and drag it), then the person they belong to. The PC does the
+// Faces the home PC isn't sure of. Tap some, swipe across a bunch, or hold one and drag it; then the person they belong to. The PC does the
 // rest a few seconds later, so everything here can be undone until then.
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as Press } from 'react';
 import { doc, writeBatch } from 'firebase/firestore';
@@ -7,15 +7,23 @@ import { useFileUrl, type Person } from './data';
 import { NOBODY } from './colors';
 import { clock, startOfDay, weekday } from './time';
 
-export interface FaceTile { id: string; at: number; event: string; pic: string; guess: string | null; n: number; to?: string | null }
+export interface FaceTile { id: string; at: number; event: string; pic: string; guess: string | null; /** how alike they are to the guess; older faces may have none */ score?: number | null; n: number; to?: string | null }
 /** The PC acts after 12 s (recorder/src/people-book.ts, UNDO_MS). */
 const UNDO_MS = 8_000;
 const HOLD_MS = 250;
-/** Newest first; faces the PC has a guess for come first, by person. */
+/** Faces the PC has a guess for come first, by person, the likeliest at the top. The rest are newest first. */
 export function sections(faces: FaceTile[], people: Person[]) {
   const left = faces.filter((f) => f.to == null).sort((a, b) => b.at - a.at);
   const known = (f: FaceTile) => people.some((p) => p.id === f.guess);
-  return [...people.map((p) => ({ id: p.id, title: `Probably ${p.name}`, faces: left.filter((f) => f.guess === p.id) })), { id: '', title: 'No idea', faces: left.filter((f) => !known(f)) }].filter((s) => s.faces.length);
+  return [...people.map((p) => ({ id: p.id, title: `Probably ${p.name}`, faces: left.filter((f) => f.guess === p.id).sort((a, b) => (b.score ?? -1) - (a.score ?? -1)) })), { id: '', title: 'No idea', faces: left.filter((f) => !known(f)) }].filter((s) => s.faces.length);
+}
+/** A swipe from one face to another takes everything between them, in reading order, and gives it back when it returns.
+ * Starting on a selected face unselects instead. */
+export function swept(ids: string[], from: string, to: string, before: string[]): string[] {
+  const a = ids.indexOf(from), b = ids.indexOf(to);
+  if (a < 0 || b < 0) return before;
+  const range = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+  return before.includes(from) ? before.filter((id) => !range.includes(id)) : [...new Set([...before, ...range])];
 }
 
 export function SortFaces({ faces, people, colors, onClose }: { faces: FaceTile[]; people: Person[]; colors: Map<string, string>; onClose: () => void }) {
@@ -48,14 +56,32 @@ export function SortFaces({ faces, people, colors, onClose }: { faces: FaceTile[
 
   // Holding a face picks it up; a quick swipe still scrolls, so the page may only be held still once one is up.
   const hold = useRef<{ t: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null), dragging = useRef(false), moved = useRef(false);
-  const page = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLDivElement>(null), dock = useRef<HTMLDivElement>(null);
+  // Swiping sideways selects, like in Photos. Near the top or bottom the page scrolls along.
+  const sweep = useRef<{ from: string; before: string[]; x: number; y: number; frame: number } | null>(null);
+  const sweepOn = () => {
+    const s = sweep.current, el = page.current;
+    if (!s || !el) return;
+    const top = el.querySelector('.navbar')!.getBoundingClientRect().bottom, end = dock.current?.getBoundingClientRect().top ?? innerHeight;
+    const past = s.y < top + 40 ? s.y - top - 40 : s.y > end - 40 ? s.y - end + 40 : 0;
+    if (past) el.scrollTop += Math.max(-14, Math.min(14, past / 4));
+    const tiles = [...el.querySelectorAll<HTMLElement>('[data-face]')], y = Math.max(top + 1, Math.min(end - 1, s.y));
+    const x = Math.max(s.x, tiles[0]?.getBoundingClientRect().left ?? 0);
+    // The last face at or before the finger, so gaps and headings between rows don't matter.
+    const at = tiles.findLast((t) => { const r = t.getBoundingClientRect(); return r.bottom < y || (r.top <= y && r.left <= x); }) ?? tiles[0];
+    if (at) { const next = swept(tiles.map((t) => t.dataset.face!), s.from, at.dataset.face!, s.before); setSel((v) => (v.join() === next.join() ? v : next)); }
+    s.frame = requestAnimationFrame(sweepOn);
+  };
   useEffect(() => {
     const el = page.current!, still = (e: TouchEvent) => { if (dragging.current) e.preventDefault(); };
     el.addEventListener('touchmove', still, { passive: false });
-    return () => el.removeEventListener('touchmove', still);
+    // A face can disappear under the finger (sorted on another phone): the swipe still has to end.
+    const end = () => { if (sweep.current) stop(); };
+    addEventListener('pointerup', end); addEventListener('pointercancel', end);
+    return () => { end(); el.removeEventListener('touchmove', still); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); };
   }, []);
   const under = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-bucket]')?.dataset.bucket ?? null;
-  const stop = () => { if (hold.current) clearTimeout(hold.current.t); hold.current = null; dragging.current = false; setDrag(null); };
+  const stop = () => { if (hold.current) clearTimeout(hold.current.t); hold.current = null; dragging.current = false; if (sweep.current) cancelAnimationFrame(sweep.current.frame); sweep.current = null; setDrag(null); };
   const press = (id: string) => ({
     onPointerDown: (e: Press<HTMLElement>) => {
       const { clientX: x, clientY: y, pointerId, currentTarget } = e;
@@ -63,10 +89,22 @@ export function SortFaces({ faces, people, colors, onClose }: { faces: FaceTile[
       hold.current = { x, y, t: setTimeout(() => { dragging.current = moved.current = true; currentTarget.setPointerCapture(pointerId); setDrag({ id, x, y, over: null }); }, HOLD_MS) };
     },
     onPointerMove: (e: Press<HTMLElement>) => {
-      if (dragging.current) setDrag({ id, x: e.clientX, y: e.clientY, over: under(e.clientX, e.clientY) });
-      else if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 8) stop();
+      const h = hold.current;
+      if (sweep.current) { sweep.current.x = e.clientX; sweep.current.y = e.clientY; }
+      else if (dragging.current) setDrag({ id, x: e.clientX, y: e.clientY, over: under(e.clientX, e.clientY) });
+      else if (h && Math.hypot(e.clientX - h.x, e.clientY - h.y) > 8) {
+        stop(); moved.current = true;   // no longer a tap
+        if (Math.abs(e.clientX - h.x) <= Math.abs(e.clientY - h.y)) return;   // scrolling
+        dragging.current = true;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        sweep.current = { from: id, before: picked, x: e.clientX, y: e.clientY, frame: 0 };
+        sweepOn();
+      }
     },
-    onPointerUp: (e: Press<HTMLElement>) => { const to = dragging.current ? under(e.clientX, e.clientY) : null; stop(); if (to) drop(picked.includes(id) ? picked : [id], to); },
+    onPointerUp: (e: Press<HTMLElement>) => {
+      if (sweep.current) { cancelAnimationFrame(sweep.current.frame); sweep.current.x = e.clientX; sweep.current.y = e.clientY; sweepOn(); }   // a flick can end between two frames
+      const to = dragging.current && !sweep.current ? under(e.clientX, e.clientY) : null; stop(); if (to) drop(picked.includes(id) ? picked : [id], to);
+    },
     onPointerCancel: stop,
     onClick: () => { if (moved.current) moved.current = false; else flip(id); },
   });
@@ -88,7 +126,7 @@ export function SortFaces({ faces, people, colors, onClose }: { faces: FaceTile[
       {lifted && <Lifted f={lifted} x={drag.x} y={drag.y} n={count} />}
       {(last || err) && !naming && <div className="toast" role="status"><span>{err ?? last!.text}</span>{last && !err && <button onClick={() => { void write(last.ids, null); setLast(null); }}>Undo</button>}</div>}
       {(list.length > 0 || naming) && (
-        <div className={`dock ${naming ? 'naming' : ''}`}>
+        <div ref={dock} className={`dock ${naming ? 'naming' : ''}`}>
           {naming ? (
             <form onSubmit={(e) => { e.preventDefault(); saveNew(); }}>
               <input className="namebox" autoFocus value={name} maxLength={40} placeholder="Name" aria-label="Name" autoCapitalize="words" autoComplete="off" enterKeyHint="done" onChange={(e) => setName(e.target.value)} />
@@ -97,7 +135,7 @@ export function SortFaces({ faces, people, colors, onClose }: { faces: FaceTile[
             </form>
           ) : (
             <>
-              <p>{picked.length ? `${picked.length} selected. Who is it?` : 'Tap faces, then a person. Or hold one and drag it.'}</p>
+              <p>{picked.length ? `${picked.length} selected. Who is it?` : 'Tap or swipe across faces, then pick a person.'}</p>
               <div className="buckets">
                 <div className="who">
                   {named.map((p) => <button key={p.id} {...bucket(p.id)} style={{ '--who': colors.get(p.id) } as CSSProperties}><Round path={p.pic} />{p.name}</button>)}
@@ -116,7 +154,7 @@ export function SortFaces({ faces, people, colors, onClose }: { faces: FaceTile[
 function Tile({ f, on, up, ...press }: { f: FaceTile; on: boolean; up: boolean } & Record<string, unknown>) {
   const u = useFileUrl(f.pic);
   return (
-    <button {...press} className={`ftile ${on ? 'on' : ''} ${up ? 'up' : ''}`} aria-pressed={on} aria-label={`Face from ${startOfDay(f.at) === startOfDay(Date.now()) ? 'today' : weekday(f.at)} ${clock(f.at)}`} data-testid="face"
+    <button {...press} data-face={f.id} className={`ftile ${on ? 'on' : ''} ${up ? 'up' : ''}`} aria-pressed={on} aria-label={`Face from ${startOfDay(f.at) === startOfDay(Date.now()) ? 'today' : weekday(f.at)} ${clock(f.at)}`} data-testid="face"
       style={u.url ? { backgroundImage: `url("${u.url}")` } : undefined}>{on && <span className="ok" aria-hidden>✓</span>}</button>
   );
 }

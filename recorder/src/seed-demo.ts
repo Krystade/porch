@@ -58,7 +58,7 @@ const demo = (name: string | null, visits: number, more: number, days: number) =
 await store.db.doc('people/p-sam').set(demo('Sam', 12, 0, 1));
 await store.db.doc('people/p-alex').set(demo('Alex', 7, 0, 3));
 await store.db.doc('people/p-robin').set(demo('Robin', 3, 2, 9));
-for (const [i, guess] of ['p-sam', 'p-sam', 'p-alex', null, null, null].entries()) await store.db.doc(`faces/f${i}`).set({ at: now - (i + 1) * 3_600_000, event: 'demo', pic: face, guess, n: 2, to: null });
+for (const [i, guess] of ['p-sam', 'p-sam', 'p-alex', null, null, null].entries()) await store.db.doc(`faces/f${i}`).set({ at: now - (i + 1) * 3_600_000, event: 'demo', pic: face, guess, score: guess ? 0.3 + i / 10 : null, n: 2, to: null });
 await store.db.doc('access/a1').set({ days: [1], from: 1110, to: 1320, people: ['p-sam', 'p-alex'], on: true });
 await store.db.doc('status/storage').set({ at: now, rollingBytes: 1_240_000_000, keptBytes: 41_000_000, limitBytes: 3e9, keptLimitBytes: 1e9, oldestAt: yday(18, 15) - 18 * 86_400_000 });
 console.log(`seeded ${evs.length} events (${mode})`);

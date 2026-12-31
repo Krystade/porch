@@ -1,5 +1,5 @@
 // Synthetic faces: random directions, with a little noise per picture. No real person's numbers.
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -75,6 +75,7 @@ describe('the book', () => {
     const docs = new Map<string, any>(), files = new Set<string>(), moved: string[][] = [], tray = new Map<string, any>(), tags: Record<string, string[]> = {};
     const make = () => new PeopleBook({ dir: join(dir, sub), anchors, log: () => {}, save: async (id, d) => docs.set(id, { ...docs.get(id), ...d }), drop: async (id) => docs.delete(id),
       tag: async (e, ids) => { tags[e] = [...new Set([...tags[e] ?? [], ...ids])]; }, ask: async (id, d) => { tray.set(id, d); }, asked: async (id) => { tray.delete(id); },
+      rate: async (id, d) => { tray.set(id, { ...tray.get(id), ...d }); },
       moved: async (a, b) => { moved.push([a, b]); }, upload: async (p, j) => { expect(j.length).toBeGreaterThan(100); files.add(p); }, remove: async (p) => files.delete(p) });
     return { b: make(), docs, files, moved, tray, tags, again: make };
   }
@@ -132,6 +133,21 @@ describe('the book', () => {
     // Face alone goes by the one clear visit; the hard picture has no part in it.
     const [f] = t.b.faces(new Set([jo]));
     expect([f.allowed, cosine(f.face, profileOf({ ...t.b.people[0], looks: [] }))]).toEqual([true, expect.closeTo(1, 5)]);
+  });
+  it('a guess comes with how alike they are, and faces from before that get theirs once', async () => {
+    const t = book('rate', [{ name: 'Sam', face: A }]);
+    await t.b.learn('e1', 0, clip(A));
+    const far = A.map((x, i) => x * 0.4 + C[i]);
+    await t.b.learn('e2', DAY, clip(far));
+    const [[id, d]] = [...t.tray], file = join(dir, 'rate', 'people.json'), score = d.score;
+    expect(d.guess).toBe(t.b.people[0].id);
+    expect(score).toBeGreaterThan(0.3); expect(score).toBeLessThan(0.45);
+    const saved = JSON.parse(readFileSync(file, 'utf8')); delete saved.tray[id].scored; writeFileSync(file, JSON.stringify(saved));
+    t.tray.set(id, { ...d, guess: null, score: undefined, to: 'kept' });
+    const b = t.again(); await b.rateOld();
+    expect(t.tray.get(id)).toMatchObject({ guess: d.guess, score, to: 'kept' });
+    t.tray.set(id, { score: 9 }); await t.again().rateOld();
+    expect(t.tray.get(id).score).toBe(9);
   });
   it('Ring naming one person is the guess for a face it cannot tell', async () => {
     const t = book('g', [{ name: 'Jo', face: A }]);

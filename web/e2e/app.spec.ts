@@ -611,6 +611,16 @@ test('sort faces: select all and a person, undo, drag one, a new name, delete', 
   const [x, y] = await box(faces.nth(2)), [bx, by] = await box(sort.getByRole('button', { name: 'Alex', exact: true }));
   await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x, y - 40, { steps: 3 }); await page.mouse.up();
   await expect(faces).toHaveCount(6);
+  // A swipe sideways takes every face it passes, gives back what it returns over, and unselects from a selected one.
+  const [x3, y3] = await box(faces.nth(3)), [x5] = await box(faces.nth(5)), [x4] = await box(faces.nth(4)), chosen = sort.locator('[data-testid=face][aria-pressed=true]');
+  await page.mouse.move(x3, y3); await page.mouse.down(); await page.mouse.move(x5, y3, { steps: 5 });
+  await expect(chosen).toHaveCount(3);
+  await page.mouse.move(x4, y3, { steps: 3 });
+  await expect(chosen).toHaveCount(2);
+  await page.mouse.move(x5, y3, { steps: 3 }); await page.mouse.up();
+  await expect(sort).toContainText('3 selected. Who is it?');
+  await page.mouse.move(x5, y3); await page.mouse.down(); await page.mouse.move(x3, y3, { steps: 5 }); await page.mouse.up();
+  await expect(chosen).toHaveCount(0);
   await page.mouse.move(x, y); await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.move(bx, by, { steps: 6 });
   await expect(sort.locator('.bucket.over')).toHaveText('Alex');
   await page.mouse.up();

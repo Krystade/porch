@@ -18,8 +18,8 @@ export const UNDO_MS = 12_000;
 export const PALETTE = ['#4DA3FF', '#FF9F43', '#3DD68C', '#FF6FAE', '#B18CFF', '#F5CF45', '#39D0D8', '#D9A47A'];
 export interface PersonDoc { name: string | null; visits: number; lastAt: number; pic: string | null; ready: boolean; more: number; mixed: boolean }
 /** Someone the PC isn't sure of, to be sorted in the app (faces/{id}). */
-export interface FaceDoc { at: number; event: string; pic: string; guess: string | null; n: number; to: null }
-interface Tile extends Visit { pic: string; clear: boolean; /** the unnamed group it stands for */ person?: string }
+export interface FaceDoc { at: number; event: string; pic: string; guess: string | null; /** how alike they are, 0 to 1; null without a guess */ score: number | null; n: number; to: null }
+interface Tile extends Visit { pic: string; clear: boolean; /** has its likeness in the app (since 2026-12-31) */ scored?: boolean; /** the unnamed group it stands for */ person?: string }
 export interface BookDeps {
   dir: string;
   anchors: { name: string; face: number[] }[];
@@ -30,6 +30,8 @@ export interface BookDeps {
   tag: (event: string, ids: string[]) => Promise<unknown>;
   ask: (id: string, d: FaceDoc) => Promise<unknown>;
   asked: (id: string) => Promise<unknown>;
+  /** Adds the likeness to a face already waiting. Must leave the rest alone: it may be being sorted right now. */
+  rate: (id: string, d: Pick<FaceDoc, 'guess' | 'score'>) => Promise<unknown>;
   /** Access times and visits that name `from` now name `to`. */
   moved: (from: string, to: string) => Promise<unknown>;
   upload: (path: string, jpg: Buffer) => Promise<unknown>;
@@ -88,8 +90,19 @@ export class PeopleBook {
     const jpg = await this.jpeg([readFileSync(this.tiles(id, t.event)).subarray(0, TILE * TILE * 3)]);
     t.pic = `people/face-${id}.jpg`;
     await this.d.upload(t.pic, jpg);
+    t.scored = true;
     this.tray[id] = t; this.keep();
-    await this.d.ask(id, { at: t.at, event: t.event, pic: t.pic, guess: who?.id ?? null, n: t.n, to: null });
+    await this.d.ask(id, { at: t.at, event: t.event, pic: t.pic, guess: who?.id ?? null, score: this.alike(t, who), n: t.n, to: null });
+  }
+  private alike(t: Tile, who?: Person | null) { return who?.visits.length ? +cosine(t.mean, profileOf(who)).toFixed(3) : null; }
+  /** Faces asked about before the likeness was kept get theirs. */
+  async rateOld() {
+    for (const [id, t] of Object.entries(this.tray)) {
+      if (t.scored) continue;
+      const who = guess(t.mean, this.people);
+      if (who) await this.d.rate(id, { guess: who.id, score: this.alike(t, who) }).catch(() => {});   // sorted meanwhile
+      t.scored = true; this.keep();
+    }
   }
   /** Every group without a name is one picture to sort. */
   private async askGroups() {
@@ -129,7 +142,7 @@ export class PeopleBook {
       }
       this.keep();
       await this.tell(who); await this.tellNamed();
-    } else { await this.d.ask(id, { at: t.at, event: t.event, pic: t.pic, guess: null, n: t.n, to: null }); return; }   // that person is gone: ask again
+    } else { await this.d.ask(id, { at: t.at, event: t.event, pic: t.pic, guess: null, score: null, n: t.n, to: null }); return; }   // that person is gone: ask again
     await this.sortedOut(id);
   }
   /** Joins groups that are the same person. Returns who gained pictures. */
@@ -225,6 +238,7 @@ export function servePeople(store: Store, engine: FaceEngine, o: { dir: string; 
     tag: (event, ids) => db.doc(`events/${event}`).update({ people: FieldValue.arrayUnion(...ids) }),
     ask: (id, d) => db.doc(`faces/${id}`).set(d),
     asked: (id) => db.doc(`faces/${id}`).delete(),
+    rate: (id, d) => db.doc(`faces/${id}`).update({ ...d }),
     moved: async (from, to) => { for (const c of ['access', 'events']) for (const d of (await db.collection(c).where('people', 'array-contains', from).get()).docs) await d.ref.update({ people: [...new Set((d.get('people') as string[]).map((x) => (x === from ? to : x)))] }); },
     upload: (path, jpg) => store.upload(path, jpg, 'image/jpeg'),
     remove: (path) => store.bucket().file(path).delete(),
@@ -273,6 +287,7 @@ export function servePeople(store: Store, engine: FaceEngine, o: { dir: string; 
     }
   }, (e) => log(`sorted faces can't be heard: ${e.message}`));
   next('tidying', () => book.tidy());
+  next('rating faces', () => book.rateOld());
   setInterval(() => next('tidying', () => book.tidy()), 12 * 3600_000);
   return book;
 }
