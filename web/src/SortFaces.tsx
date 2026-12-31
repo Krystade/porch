@@ -7,16 +7,24 @@ import { useFileUrl, type Person } from './data';
 import { NOBODY } from './colors';
 import { clock, startOfDay, weekday } from './time';
 
-export interface FaceTile { id: string; at: number; event: string; pic: string; guess: string | null; /** how alike they are to the guess; older faces may have none */ score?: number | null; n: number; to?: string | null }
+export interface FaceTile { id: string; at: number; event: string; pic: string; guess: string | null; /** how alike they are to the guess; older faces may have none */ score?: number | null; /** strangers who look alike share a number */ no?: number | null; n: number; to?: string | null }
 /** The PC acts after 12 s (recorder/src/people-book.ts, UNDO_MS). */
 const UNDO_MS = 8_000;
 const HOLD_MS = 250;
-/** Faces the PC has a guess for come first, by person, the likeliest at the top. The rest are newest first. */
+/** Faces the PC has a guess for come first, by person, the likeliest at the top. Strangers who look alike
+ * come next, as Person 1, Person 2; the rest are newest first. */
 export function sections(faces: FaceTile[], people: Person[]) {
   const left = faces.filter((f) => f.to == null).sort((a, b) => b.at - a.at);
   const known = (f: FaceTile) => people.some((p) => p.id === f.guess);
-  return [...people.map((p) => ({ id: p.id, title: `Probably ${p.name}`, faces: left.filter((f) => f.guess === p.id).sort((a, b) => (b.score ?? -1) - (a.score ?? -1)) })), { id: '', title: 'No idea', faces: left.filter((f) => !known(f)) }].filter((s) => s.faces.length);
+  const rest = left.filter((f) => !known(f)), nos = [...new Set(rest.map((f) => f.no).filter((n) => n != null))].sort((a, b) => a - b);
+  return [...people.map((p) => ({ id: p.id, title: `Probably ${p.name}`, faces: left.filter((f) => f.guess === p.id).sort((a, b) => (b.score ?? -1) - (a.score ?? -1)) })), ...nos.map((n) => ({ id: `no-${n}`, title: `Person ${n}`, faces: rest.filter((f) => f.no === n) })), { id: '', title: 'No idea', faces: rest.filter((f) => f.no == null) }].filter((s) => s.faces.length);
 }
+/** What someone is called when you don't know their name: their group's number, or the next free one. */
+export function stranger(ids: string[], faces: FaceTile[], people: Person[]): string {
+  const taken = people.map((p) => +(p.name?.match(/^person (\d+)$/i)?.[1] ?? 0)), nos = new Set(faces.filter((f) => ids.includes(f.id)).map((f) => f.no ?? 0)), [no] = nos;
+  return `Person ${nos.size === 1 && no && !taken.includes(no) ? no : Math.max(0, ...taken, ...faces.map((f) => f.no ?? 0)) + 1}`;
+}
+
 /** A swipe from one face to another takes everything between them, in reading order, and gives it back when it returns.
  * Starting on a selected face unselects instead. */
 export function swept(ids: string[], from: string, to: string, before: string[]): string[] {
@@ -51,7 +59,8 @@ export function SortFaces({ faces, people, colors, onClose }: { faces: FaceTile[
     setSel([]); setNaming(null); setName('');
   };
   const drop = (ids: string[], bucket: string) => { if (bucket === 'new') { if (ids.length) setNaming(ids); } else put(ids, bucket); };
-  const saveNew = () => { const c = name.trim(); if (naming && c) { const p = named.find((x) => x.name!.toLowerCase() === c.toLowerCase()); if (p) put(naming, p.id); else put(naming, 'new', c); } };
+  const unnamed = naming ? stranger(naming, faces, named) : '';
+  const saveNew = () => { const c = name.trim() || unnamed; if (naming && c) { const p = named.find((x) => x.name!.toLowerCase() === c.toLowerCase()); if (p) put(naming, p.id); else put(naming, 'new', c); } };
   const flip = (id: string) => setSel((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
 
   // Holding a face picks it up; a quick swipe still scrolls, so the page may only be held still once one is up.
@@ -129,9 +138,9 @@ export function SortFaces({ faces, people, colors, onClose }: { faces: FaceTile[
         <div ref={dock} className={`dock ${naming ? 'naming' : ''}`}>
           {naming ? (
             <form onSubmit={(e) => { e.preventDefault(); saveNew(); }}>
-              <input className="namebox" autoFocus value={name} maxLength={40} placeholder="Name" aria-label="Name" autoCapitalize="words" autoComplete="off" enterKeyHint="done" onChange={(e) => setName(e.target.value)} />
+              <input className="namebox" autoFocus value={name} maxLength={40} placeholder={unnamed} aria-label="Name" autoCapitalize="words" autoComplete="off" enterKeyHint="done" onChange={(e) => setName(e.target.value)} />
               <button type="button" className="btn small" onClick={() => { setNaming(null); setName(''); }}>Cancel</button>
-              <button className="btn small primary" disabled={!name.trim()}>Save</button>
+              <button className="btn small primary">Save</button>
             </form>
           ) : (
             <>

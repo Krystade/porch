@@ -100,6 +100,22 @@ export function guess(mean: ArrayLike<number>, people: Person[]): Person | null 
   const k = top(known(people).filter((p) => p.name), (p) => cosine(mean, profileOf(p)));
   return k && k.score >= 0.3 ? k.it : null;
 }
+/** Sets of faces that look like one person, by index, largest first; the average likeness between two sets decides. Only
+ * for showing them together. Measured 2026-12-30 on hard pictures of 8 named people: at 0.3, 1 in 4 pairs put together
+ * was wrong (0.35: 1 in 11, but it found half as many); on clear visits, under 1 in 100. */
+export function lookAlikes(means: ArrayLike<number>[], least = 0.3): number[][] {
+  const sets = means.map((_, i) => [i]), sum = means.map((a) => means.map((b) => cosine(a, b)));   // summed over every pair between two sets
+  for (;;) {
+    let best = least, from = -1, into = -1;
+    for (let i = 0; i < sets.length; i++) for (let j = 0; j < i; j++) if (sets[i].length && sets[j].length) {
+      const s = sum[i][j] / (sets[i].length * sets[j].length);
+      if (s >= best) { best = s; from = i; into = j; }
+    }
+    if (from < 0) return sets.filter((s) => s.length).sort((a, b) => b.length - a.length);
+    sets[into].push(...sets[from]); sets[from] = [];
+    for (let k = 0; k < sets.length; k++) { sum[into][k] += sum[from][k]; sum[k][into] = sum[into][k]; }
+  }
+}
 function top<T>(list: T[], score: (x: T) => number): { it: T; score: number } | null {
   let best: { it: T; score: number } | null = null;
   for (const it of list) { const s = score(it); if (!best || s > best.score) best = { it, score: s }; }

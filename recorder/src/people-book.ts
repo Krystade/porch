@@ -7,7 +7,7 @@ import { type FaceEngine, TEMPLATE, cosine, similarity, warp } from './faces.ts'
 import { ffmpegPath } from './ffmpeg.ts';
 import { frames } from './frames.ts';
 import { writeAtomic } from './ops.ts';
-import { type Person, type Pic, type Visit, CLEAR_W, KEEP_DAYS, addLook, addSorted, addVisit, countVisits, expired, group, guess, likeness, merge, newId, notReady, profileOf, sameAs, sift } from './people.ts';
+import { type Person, type Pic, type Visit, CLEAR_W, KEEP_DAYS, addLook, addSorted, addVisit, countVisits, expired, group, guess, likeness, lookAlikes, merge, newId, notReady, profileOf, sameAs, sift } from './people.ts';
 import { FieldValue } from 'firebase-admin/firestore';
 import type { EventDoc, Store } from './store.ts';
 
@@ -18,8 +18,8 @@ export const UNDO_MS = 12_000;
 export const PALETTE = ['#4DA3FF', '#FF9F43', '#3DD68C', '#FF6FAE', '#B18CFF', '#F5CF45', '#39D0D8', '#D9A47A'];
 export interface PersonDoc { name: string | null; visits: number; lastAt: number; pic: string | null; ready: boolean; more: number; mixed: boolean }
 /** Someone the PC isn't sure of, to be sorted in the app (faces/{id}). */
-export interface FaceDoc { at: number; event: string; pic: string; guess: string | null; /** how alike they are, 0 to 1; null without a guess */ score: number | null; n: number; to: null }
-interface Tile extends Visit { pic: string; clear: boolean; /** has its likeness in the app (since 2026-12-31) */ scored?: boolean; /** the unnamed group it stands for */ person?: string }
+export interface FaceDoc { at: number; event: string; pic: string; guess: string | null; /** how alike they are, 0 to 1; null without a guess */ score: number | null; /** shown together as Person 1, 2, ... */ no: number | null; n: number; to: null }
+interface Tile extends Visit { pic: string; clear: boolean; guess?: string; no?: number | null; /** the unnamed group it stands for */ person?: string }
 export interface BookDeps {
   dir: string;
   anchors: { name: string; face: number[] }[];
@@ -30,8 +30,8 @@ export interface BookDeps {
   tag: (event: string, ids: string[]) => Promise<unknown>;
   ask: (id: string, d: FaceDoc) => Promise<unknown>;
   asked: (id: string) => Promise<unknown>;
-  /** Adds the likeness to a face already waiting. Must leave the rest alone: it may be being sorted right now. */
-  rate: (id: string, d: Pick<FaceDoc, 'guess' | 'score'>) => Promise<unknown>;
+  /** Changes the guess or the group of a face already waiting. Must leave the rest alone: it may be being sorted right now. */
+  rate: (id: string, d: Partial<Pick<FaceDoc, 'guess' | 'score' | 'no'>>) => Promise<unknown>;
   /** Access times and visits that name `from` now name `to`. */
   moved: (from: string, to: string) => Promise<unknown>;
   upload: (path: string, jpg: Buffer) => Promise<unknown>;
@@ -84,24 +84,36 @@ export class PeopleBook {
       await this.ask(id, { event, at, n: g.pics.length, mean: [...g.mean], clear: g.pics.filter((x) => x.w >= CLEAR_W).length >= g.pics.length / 2, pic: '' }, guess(g.mean, this.people) ?? only);
     }
     await this.askGroups();
+    await this.arrange();
   }
   private saveTiles(id: string, event: string, pics: Pic[]) { const f = this.tiles(id, event); if (!existsSync(f)) writeFileSync(f, Buffer.concat(pics.slice(0, 2).map((s) => s.tile))); }
   private async ask(id: string, t: Tile, who?: Person | null) {
     const jpg = await this.jpeg([readFileSync(this.tiles(id, t.event)).subarray(0, TILE * TILE * 3)]);
     t.pic = `people/face-${id}.jpg`;
     await this.d.upload(t.pic, jpg);
-    t.scored = true;
+    t.guess = who?.id;
     this.tray[id] = t; this.keep();
-    await this.d.ask(id, { at: t.at, event: t.event, pic: t.pic, guess: who?.id ?? null, score: this.alike(t, who), n: t.n, to: null });
+    await this.d.ask(id, { at: t.at, event: t.event, pic: t.pic, guess: who?.id ?? null, score: this.alike(t, who), no: null, n: t.n, to: null });
   }
   private alike(t: Tile, who?: Person | null) { return who?.visits.length ? +cosine(t.mean, profileOf(who)).toFixed(3) : null; }
-  /** Faces asked about before the likeness was kept get theirs. */
-  async rateOld() {
-    for (const [id, t] of Object.entries(this.tray)) {
-      if (t.scored) continue;
-      const who = guess(t.mean, this.people);
-      if (who) await this.d.rate(id, { guess: who.id, score: this.alike(t, who) }).catch(() => {});   // sorted meanwhile
-      t.scored = true; this.keep();
+  /** Looks again at the faces waiting: someone named since may be the guess for one, and strangers who look alike are
+   * shown together as Person 1, Person 2. A number stays with its faces until someone saves it as a name. */
+  async arrange() {
+    const all = Object.entries(this.tray), was = new Map(all.map(([id, t]) => [id, { guess: t.guess, no: t.no ?? null }]));
+    for (const [, t] of all) if (!this.people.some((p) => p.id === t.guess)) t.guess = guess(t.mean, this.people)?.id ?? t.guess;
+    const open = all.filter(([, t]) => !this.people.some((p) => p.id === t.guess && p.name)).map(([, t]) => t);
+    const taken = new Set(this.people.map((p) => +(p.name?.match(/^person (\d+)$/i)?.[1] ?? 0)));
+    for (const [, t] of all) if (!open.includes(t)) t.no = null;
+    for (const set of lookAlikes(open.map((t) => t.mean))) {
+      const mine = set.map((i) => open[i]);
+      let no: number | null = null;
+      if (mine.length > 1) { no = mine.map((t) => t.no).find((n) => n && !taken.has(n)) ?? 0; if (!no) { no = 1; while (taken.has(no) || open.some((t) => t.no === no)) no++; } taken.add(no); }
+      for (const t of mine) t.no = no;
+    }
+    this.keep();
+    for (const [id, t] of all) {
+      const w = was.get(id)!, who = this.people.find((p) => p.id === t.guess);
+      if (t.guess !== w.guess || t.no !== w.no) await this.d.rate(id, { no: t.no ?? null, ...(t.guess !== w.guess && who ? { guess: who.id, score: this.alike(t, who) } : {}) }).catch(() => {});   // sorted meanwhile
     }
   }
   /** Every group without a name is one picture to sort. */
@@ -142,7 +154,7 @@ export class PeopleBook {
       }
       this.keep();
       await this.tell(who); await this.tellNamed();
-    } else { await this.d.ask(id, { at: t.at, event: t.event, pic: t.pic, guess: null, score: null, n: t.n, to: null }); return; }   // that person is gone: ask again
+    } else { await this.d.ask(id, { at: t.at, event: t.event, pic: t.pic, guess: null, score: null, no: null, n: t.n, to: null }); return; }   // that person is gone: ask again
     await this.sortedOut(id);
   }
   /** Joins groups that are the same person. Returns who gained pictures. */
@@ -283,11 +295,11 @@ export function servePeople(store: Store, engine: FaceEngine, o: { dir: string; 
     for (const ch of s.docChanges()) {
       const id = ch.doc.id, d = ch.doc.data();
       clearTimeout(sorting.get(id)); sorting.delete(id);
-      if (ch.type !== 'removed' && typeof d.to === 'string') sorting.set(id, setTimeout(() => { sorting.delete(id); next('sorting', () => book.sort(id, d.to, typeof d.name === 'string' ? d.name : '')); }, UNDO_MS));
+      if (ch.type !== 'removed' && typeof d.to === 'string') sorting.set(id, setTimeout(() => { sorting.delete(id); next('sorting', () => book.sort(id, d.to, typeof d.name === 'string' ? d.name : '')); if (!sorting.size) next('grouping faces', () => book.arrange()); }, UNDO_MS));
     }
   }, (e) => log(`sorted faces can't be heard: ${e.message}`));
   next('tidying', () => book.tidy());
-  next('rating faces', () => book.rateOld());
+  next('grouping faces', () => book.arrange());
   setInterval(() => next('tidying', () => book.tidy()), 12 * 3600_000);
   return book;
 }

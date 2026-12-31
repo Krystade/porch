@@ -592,27 +592,28 @@ test('sort faces: select all and a person, undo, drag one, a new name, delete', 
   const to = async () => Object.fromEntries((((await (await request.get(`${FS}/faces`, { headers: OWNER })).json()).documents ?? []) as any[]).map((d) => [d.name.split('/').pop(), `${d.fields.to.stringValue ?? ''}${d.fields.name ? ` ${d.fields.name.stringValue}` : ''}`]));
   await login(page);
   await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByTestId('people').getByRole('button', { name: /^Sort faces 6/ }).click();
+  await page.getByTestId('people').getByRole('button', { name: /^Sort faces 8/ }).click();
   const sort = page.getByTestId('sort-faces'), faces = sort.getByTestId('face'), sam = sort.getByRole('region', { name: 'Probably Sam' });
-  await expect(faces).toHaveCount(6);
+  await expect(faces).toHaveCount(8);
   await expect(sort.getByRole('region', { name: 'No idea' }).getByTestId('face')).toHaveCount(3);
   await expect(sort.getByRole('button', { name: 'Delete' })).toBeDisabled();
   await sam.getByRole('button', { name: 'Select all' }).click();
   await expect(sort).toContainText('2 selected. Who is it?');
   await sort.getByRole('button', { name: 'Sam', exact: true }).click();
   await expect(sort.getByRole('status')).toContainText('2 pictures added to Sam');
-  await expect(faces).toHaveCount(4);
+  await expect(faces).toHaveCount(6);
   await expect.poll(to).toMatchObject({ f0: 'p-sam', f1: 'p-sam', f2: '' });
   await sort.getByRole('button', { name: 'Undo' }).click();
-  await expect(faces).toHaveCount(6);
+  await expect(faces).toHaveCount(8);
   await expect.poll(to).toMatchObject({ f0: '', f1: '' });
   // Hold one and drag it onto Alex; a quick swipe over a face must not pick it up or select it.
   const box = (l: typeof faces) => l.boundingBox().then((b) => [b!.x + b!.width / 2, b!.y + b!.height / 2] as const);
   const [x, y] = await box(faces.nth(2)), [bx, by] = await box(sort.getByRole('button', { name: 'Alex', exact: true }));
   await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x, y - 40, { steps: 3 }); await page.mouse.up();
-  await expect(faces).toHaveCount(6);
+  await expect(faces).toHaveCount(8);
   // A swipe sideways takes every face it passes, gives back what it returns over, and unselects from a selected one.
-  const [x3, y3] = await box(faces.nth(3)), [x5] = await box(faces.nth(5)), [x4] = await box(faces.nth(4)), chosen = sort.locator('[data-testid=face][aria-pressed=true]');
+  await sort.evaluate((e) => { e.scrollTop = e.scrollHeight; });
+  const [x3, y3] = await box(faces.nth(5)), [x5] = await box(faces.nth(7)), [x4] = await box(faces.nth(6)), chosen = sort.locator('[data-testid=face][aria-pressed=true]');
   await page.mouse.move(x3, y3); await page.mouse.down(); await page.mouse.move(x5, y3, { steps: 5 });
   await expect(chosen).toHaveCount(3);
   await page.mouse.move(x4, y3, { steps: 3 });
@@ -621,6 +622,7 @@ test('sort faces: select all and a person, undo, drag one, a new name, delete', 
   await expect(sort).toContainText('3 selected. Who is it?');
   await page.mouse.move(x5, y3); await page.mouse.down(); await page.mouse.move(x3, y3, { steps: 5 }); await page.mouse.up();
   await expect(chosen).toHaveCount(0);
+  await sort.evaluate((e) => { e.scrollTop = 0; });
   await page.mouse.move(x, y); await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.move(bx, by, { steps: 6 });
   await expect(sort.locator('.bucket.over')).toHaveText('Alex');
   await page.mouse.up();
@@ -633,6 +635,13 @@ test('sort faces: select all and a person, undo, drag one, a new name, delete', 
   await faces.last().click();
   await sort.getByRole('button', { name: 'Delete' }).click();
   await expect.poll(to).toMatchObject({ f4: 'no', f3: '' });
+  // Strangers who look alike are together, and can be kept under their number without typing a name.
+  await sort.getByRole('region', { name: 'Person 1' }).getByRole('button', { name: 'Select all' }).click();
+  await sort.getByRole('button', { name: 'New' }).click();
+  await expect(sort.getByLabel('Name')).toHaveAttribute('placeholder', 'Person 1');
+  await sort.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(to).toMatchObject({ f6: 'new Person 1', f7: 'new Person 1' });
+  await expect(faces).toHaveCount(3);
   await sort.getByRole('button', { name: /Settings/ }).click();
   await expect(page.getByTestId('people')).toContainText("3 the home PC isn't sure about");
 });

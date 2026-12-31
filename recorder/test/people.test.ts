@@ -1,5 +1,5 @@
 // Synthetic faces: random directions, with a little noise per picture. No real person's numbers.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -134,20 +134,22 @@ describe('the book', () => {
     const [f] = t.b.faces(new Set([jo]));
     expect([f.allowed, cosine(f.face, profileOf({ ...t.b.people[0], looks: [] }))]).toEqual([true, expect.closeTo(1, 5)]);
   });
-  it('a guess comes with how alike they are, and faces from before that get theirs once', async () => {
+  it('a guess comes with how alike they are', async () => {
     const t = book('rate', [{ name: 'Sam', face: A }]);
     await t.b.learn('e1', 0, clip(A));
-    const far = A.map((x, i) => x * 0.4 + C[i]);
-    await t.b.learn('e2', DAY, clip(far));
-    const [[id, d]] = [...t.tray], file = join(dir, 'rate', 'people.json'), score = d.score;
-    expect(d.guess).toBe(t.b.people[0].id);
-    expect(score).toBeGreaterThan(0.3); expect(score).toBeLessThan(0.45);
-    const saved = JSON.parse(readFileSync(file, 'utf8')); delete saved.tray[id].scored; writeFileSync(file, JSON.stringify(saved));
-    t.tray.set(id, { ...d, guess: null, score: undefined, to: 'kept' });
-    const b = t.again(); await b.rateOld();
-    expect(t.tray.get(id)).toMatchObject({ guess: d.guess, score, to: 'kept' });
-    t.tray.set(id, { score: 9 }); await t.again().rateOld();
-    expect(t.tray.get(id).score).toBe(9);
+    await t.b.learn('e2', DAY, clip(A.map((x, i) => x * 0.4 + C[i])));
+    const [d] = [...t.tray.values()];
+    expect([d.guess, d.no]).toEqual([t.b.people[0].id, null]);
+    expect(d.score).toBeGreaterThan(0.3); expect(d.score).toBeLessThan(0.45);
+  });
+  it('strangers who look alike share a number, which others keep once one is saved; a face like the saved one becomes a guess', async () => {
+    const t = book('alike'), like = (v: number[], w: number[]) => v.map((x, i) => x * 0.65 + w[i] * 0.76), D = face(), E = face(), F = face(), G = face();
+    for (const [k, v] of [like(A, D), like(A, E), like(B, F), like(B, G), C].entries()) await t.b.learn(`e${k}`, k * DAY, clip(v));
+    const by = (e: string) => [...t.tray].find(([, d]) => d.event === e)!;
+    expect(['e0', 'e1', 'e2', 'e3', 'e4'].map((e) => by(e)[1].no)).toEqual([1, 1, 2, 2, null]);
+    await t.b.sort(by('e0')[0], 'new', 'Person 1'); await t.b.arrange();
+    expect(by('e1')[1]).toMatchObject({ guess: t.b.people.find((p) => p.name === 'Person 1')!.id, no: null });
+    expect([by('e2')[1].no, by('e3')[1].no]).toEqual([2, 2]);
   });
   it('Ring naming one person is the guess for a face it cannot tell', async () => {
     const t = book('g', [{ name: 'Jo', face: A }]);
