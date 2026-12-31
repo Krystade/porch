@@ -1,0 +1,53 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Clip review</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#1c1c1e;color:#f2f2f7;font:15px/1.4 -apple-system,"Segoe UI",sans-serif;padding:20px;display:grid;gap:16px;grid-template-columns:minmax(0,560px) minmax(0,1fr);max-width:1500px;margin:auto}
+#head{grid-column:1/-1;display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}h1{font-size:20px;margin:0}
+#state{color:#aeaeb2;font-variant-numeric:tabular-nums}select{font:inherit;background:#2c2c2e;color:inherit;border:0;border-radius:8px;padding:6px 10px}
+#pic{position:relative;aspect-ratio:1;background:#000;border-radius:12px;overflow:hidden}video,#boxes{position:absolute;inset:0;width:100%;height:100%}video{object-fit:contain}
+#log{background:#2c2c2e;border-radius:12px;padding:12px 16px;overflow:auto;height:0;min-height:100%;font-variant-numeric:tabular-nums}
+#log p{margin:0;padding:4px 0;cursor:pointer}#log .hit{color:#30d158}#log .mark{color:#ffd60a}
+#line{grid-column:1/-1}#line canvas{width:100%;height:330px;display:block;cursor:crosshair}
+.key{color:#aeaeb2;font-size:13px;margin-top:6px}
+@media(max-width:800px){body{grid-template-columns:1fr;padding:12px}#log{height:220px;min-height:0}}
+</style>
+<div id="head"><h1>Clip review</h1><select id="which" aria-label="Clip"></select><label><input type="checkbox" id="follow" checked> Follow along</label><span id="state">Waiting for the first clip…</span></div>
+<div id="pic"><video id="v" muted playsinline></video><canvas id="boxes"></canvas></div><div id="log"></div>
+<div id="line"><canvas id="c"></canvas><div class="key">Top: how well each face matches (dashed line = needed). Bottom: sound, low notes at the bottom. Yellow: what the door did, by this PC's clock. Click anywhere to jump there.</div></div>
+<script>
+const $=(i)=>document.getElementById(i),v=$('v'),clips=new Map();let cur=null,now=0,dirty=true;v.muted=true;
+const clock=(id)=>new Date(id.replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d).*/,'$1-$2-$3T$4:$5:$6Z')).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit',second:'2-digit'});
+const show=(id)=>{cur=id;$('which').value=id;now=0;v.src='/clip/'+id;$('log').textContent='';const c=clips.get(id);c.notes.forEach(note);dirty=true};
+const note=(n)=>{const p=document.createElement('p');p.textContent=(n.t<0?'':' ')+n.t.toFixed(1)+' s   '+n.text;p.className=n.cls;p.onclick=()=>go(n.t);$('log').append(p);if($('follow').checked)$('log').scrollTop=1e9};
+const go=(t)=>{$('follow').checked=false;now=Math.max(0,t);v.currentTime=now;dirty=true};
+const add=(c,n)=>{c.notes.push(n);if(c.id===cur)note(n)};
+new EventSource('/events').onmessage=(m)=>{const e=JSON.parse(m.data);let c=clips.get(e.id);
+ if(e.kind==='clip'){if(c)return;c={...e,frames:[],rows:[],notes:[],end:30,done:false};clips.set(e.id,c);const o=new Option(clock(e.id),e.id);$('which').add(o);if($('follow').checked||!cur)show(e.id);e.marks.forEach(k=>add(c,{t:k.t,text:k.label,cls:'mark'}));return}
+ if(e.kind==='sound'){e.rows.forEach((r,i)=>c.rows[Math.round(e.from*50)+i]=r);c.end=Math.max(c.end,e.from+e.rows.length/50)}
+ if(e.kind==='frame'){c.frames.push(e);c.end=Math.max(c.end,e.t);for(const f of e.faces)add(c,{t:e.t,text:`face ${f.px} px, match ${f.score.toFixed(2)}`,cls:f.score>=c.need?'hit':''});
+  if(e.id===cur&&$('follow').checked){now=e.t;if(v.readyState&&!v.seeking)v.currentTime=now}}
+ if(e.kind==='done'){c.done=true;c.end=e.seconds}
+ dirty=true};
+$('which').onchange=()=>{$('follow').checked=false;show($('which').value)};
+const X=(c,t,w)=>{const a=Math.min(0,...c.marks.map(m=>m.t));return 40+(t-a)/(c.end-a)*(w-50)};
+$('c').onclick=(e)=>{const c=clips.get(cur);if(!c)return;const w=$('c').clientWidth,a=Math.min(0,...c.marks.map(m=>m.t));go(a+(e.offsetX-40)/(w-50)*(c.end-a))};
+const fit=(k)=>{const d=devicePixelRatio,w=k.clientWidth,h=k.clientHeight;if(k.width!==Math.round(w*d)||k.height!==Math.round(h*d)){k.width=Math.round(w*d);k.height=Math.round(h*d)}const g=k.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return[g,w,h]};
+function draw(){requestAnimationFrame(draw);if(!dirty)return;dirty=false;const c=clips.get(cur);if(!c)return;
+ $('state').textContent=c.done?`Done: ${c.end.toFixed(0)} s of video, ${c.frames.reduce((n,f)=>n+f.faces.length,0)} faces`:`Going through it: ${(c.frames.at(-1)?.t??0).toFixed(1)} s`;
+ let[g,w,h]=fit($('boxes'));const f=c.frames[Math.round(now*8)];
+ if(f)for(const q of f.faces){const ok=q.score>=c.need;g.strokeStyle=g.fillStyle=ok?'#30d158':'#ff9f0a';g.lineWidth=2.5;g.strokeRect(q.x*w,q.y*h,q.w*w,q.h*h);g.font='600 15px sans-serif';g.fillText(q.score.toFixed(2),q.x*w,Math.max(14,q.y*h-6))}
+ [g,w,h]=fit($('c'));const T=70,S=190,B=h-20;g.font='12px sans-serif';
+ const y=(s)=>S-10-Math.max(0,s)*(S-T-10);
+ g.fillStyle='#8e8e93';for(const s of[0,.5,1])g.fillText(s.toFixed(1),12,y(s)+4);
+ g.strokeStyle='#8e8e93';g.setLineDash([5,5]);g.beginPath();g.moveTo(40,y(c.need));g.lineTo(w-10,y(c.need));g.stroke();g.setLineDash([]);
+ const bh=(B-S)/32,bw=Math.max(1,X(c,.02,w)-X(c,0,w)+.5);
+ c.rows.forEach((r,i)=>{const x=X(c,i/50,w);r.forEach((q,b)=>{const a=Math.max(0,(q-25)/60);if(a>0){g.fillStyle=`rgba(100,210,255,${Math.min(1,a)})`;g.fillRect(x,B-(b+1)*bh,bw,bh)}})});
+ for(const f of c.frames)for(const q of f.faces){g.fillStyle=q.score>=c.need?'#30d158':'#ff9f0a';g.beginPath();g.arc(X(c,f.t,w),y(q.score),3.5,0,7);g.fill()}
+ const ends=[-1e9,-1e9,-1e9,-1e9];for(const m of c.marks){const x=X(c,m.t,w);g.strokeStyle='rgba(255,214,10,.6)';g.lineWidth=1;g.beginPath();g.moveTo(x,T-6);g.lineTo(x,B);g.stroke();
+  const tw=g.measureText(m.label).width,at=Math.min(x+3,w-tw-4);let r=ends.findIndex(e=>e<at-8);if(r<0)r=3;ends[r]=at+tw;g.fillStyle='#ffd60a';g.fillText(m.label,at,12+r*15)}
+ g.fillStyle='#8e8e93';for(let s=0;s<c.end;s+=5)g.fillText(s+' s',X(c,s,w)-6,h-4);
+ g.fillStyle='#fff';g.fillRect(X(c,now,w)-1,T-6,2,B-T+6)}
+v.ontimeupdate=()=>{if(!$('follow').checked){now=v.currentTime;dirty=true}};onresize=()=>dirty=true;
+document.onkeydown=(e)=>{if(e.target.tagName==='SELECT')return;if(e.key===' '){e.preventDefault();$('follow').checked=false;v.paused?v.play():v.pause()}if(e.key==='ArrowRight')go(now+.125);if(e.key==='ArrowLeft')go(now-.125)};
+draw();
+</script></html>

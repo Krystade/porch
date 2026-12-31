@@ -1,4 +1,6 @@
-# Registers the hidden "PorchDoor" Scheduled Task: the front-door unlock (src\door-trial.ts), kept running on its own.
+# Only needed once, and after a change to door-trial.ts, keep-running.ts or the task itself. Everything else loads with
+# `npm -w recorder run door-update`, no admin rights needed.
+# Registers the hidden "PorchDoor" Scheduled Task: the front-door unlock (src\door-trial.ts keeps src\door-watch.ts going), kept running on its own.
 # - Without admin rights it runs while this user is signed in (a locked screen is fine) and starts at logon.
 # - From an elevated PowerShell it also runs before anyone signs in, like PorchRecorder (S4U, at startup).
 # - Either way a repeating 5-minute trigger starts it again if it ever stops; the watcher holds its own
@@ -31,7 +33,7 @@ $settings = New-ScheduledTaskSettingsSet -Priority 4 -RestartCount 999 -RestartI
 if (Get-ScheduledTask -TaskName 'PorchDoor' -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName 'PorchDoor' }
 $repo = (Resolve-Path (Join-Path $dir '..')).Path
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
-  Where-Object { $_.CommandLine -like '*src\door-trial.ts*' -and $_.CommandLine -like "*$repo*" } |
+  Where-Object { $_.CommandLine -match 'src\\door-(trial|watch)\.ts' -and $_.CommandLine -like "*$repo*" } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 Register-ScheduledTask -TaskName 'PorchDoor' -Action $action -Trigger $triggers -Principal $principal -Settings $settings `
