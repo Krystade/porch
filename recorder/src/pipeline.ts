@@ -7,6 +7,7 @@ import type { CameraEvent, CameraSource, EventKind } from './camera.ts';
 import { type Store, type EventDoc, isAlreadyExists } from './store.ts';
 import type { Pusher } from './push.ts';
 import type { Listen } from './listen.ts';
+import type { NearDoor } from './near-door.ts';
 import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 import { retry } from './ops.ts';
@@ -15,6 +16,10 @@ export type Mode = 'home' | 'away' | 'disarmed';
 export interface RecorderOptions {
   /** Hears a saved clip (sound labels; a transcript for rings). */
   listen?: Listen | null;
+  /** Tells from a clip whether anyone came up to the door (phones with "Only near the door" wait for it). */
+  nearDoor?: (clip: string) => Promise<NearDoor>;
+  /** Those phones are alerted anyway after this long without an answer (ms). */
+  nearWaitMs?: number;
   /** Household mode (Ring's Modes): home = motion saved but silent; away = every alert; disarmed = motion ignored. */
   mode?: () => Mode;
   mergeAlertsMs?: number;
@@ -242,7 +247,8 @@ export class Recorder {
     this.log(`${e.kind} on ${cam.name}: event ${id}${e.via ? ` via ${e.via}, ${((Date.now() - e.at) / 1000).toFixed(0)} s after it started` : ""}`);
     const a: Active = { id, kind: e.kind, endsAt: this.now() + this.clipSeconds * 1000, tags, done: Promise.resolve() };
     this.active.set(cam.id, a);
-    a.done = this.capture(cam, e, a).finally(() => { if (this.active.get(cam.id) === a) this.active.delete(cam.id); });
+    this.expectNear(id);
+    a.done = this.capture(cam, e, a).finally(() => { this.near.get(id)?.tell(true); if (this.active.get(cam.id) === a) this.active.delete(cam.id); });
     await this.push(e.kind, id, cam.name, e.at, !!e.person);
   }
 
@@ -253,6 +259,35 @@ export class Recorder {
     if (Object.keys(patch).length) await this.store.updateEvent(a.id, patch);
     this.log(`${e.kind} on ${cam.name} joined event ${a.id}`);
     if (patch.kind === 'ring') await this.push('ring', a.id, cam.name, e.at);
+  }
+
+  /** Per visit: whether anyone came up to the door. Yes when nothing can tell (no clip, or it took too long), so a
+   * problem costs an extra alert, never a missed one. */
+  private near = new Map<string, { answer: Promise<boolean>; tell: (near: boolean) => void }>();
+  private expectNear(id: string) {
+    let tell!: (near: boolean) => void;
+    const answer = new Promise<boolean>((r) => { tell = r; });
+    setTimeout(() => tell(true), this.o.nearWaitMs ?? 180_000).unref?.();
+    this.near.set(id, { answer, tell });
+  }
+  private async judgeNear(id: string, clip: string) {
+    if (!this.o.nearDoor) return;
+    try {
+      const n = await this.o.nearDoor(clip);
+      this.log(`near the door ${id}: ${n.near ? 'yes' : 'no'} (${Math.round(n.share * 100)}% of the floor${n.left ? `, left behind ${n.left}` : ''})`);
+      this.near.get(id)?.tell(n.near);
+    } catch (err) { this.log(`near the door ${id}: can't tell: ${(err as Error).message}`); this.near.get(id)?.tell(true); }
+  }
+  /** The motion alert for "Only near the door" phones. They hear nothing of passers-by, so only a ring or an alert they
+   * did get within 2 min counts as the same visit. */
+  private lastNear = new Map<string, number>();
+  private async alertNear(id: string, camera: string, at: number, unusual: boolean) {
+    if (!(await (this.near.get(id)?.answer ?? true)) || this.rung.has(id)) return;
+    if (Math.abs(at - (this.lastNear.get(camera) ?? 0)) < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push near ${id}: merged with an earlier alert`); return; }
+    this.lastNear.set(camera, at);
+    const n = await this.pusher.notify({ kind: 'motion', title: unusual ? 'Unusual activity at the door' : 'Someone at the door', body: `${camera} · ${timeLabel(at)}${unusual ? ' · rare at this hour' : ''}`, tag: id,
+      url: `${this.o.appUrl ?? '/porch/'}?e=${id}` }, 'near', () => this.rung.has(id));
+    if (n) this.log(`push near ${id}: ${n} device(s), ${Math.round((this.now() - at) / 1000)} s after it started`);
   }
 
   private lastPush = new Map<string, number>();
@@ -282,6 +317,8 @@ export class Recorder {
     if (u.unusual) await this.store.updateEvent(id, { unusual: true }).catch(() => {});
     const odd = u.unusual ? `, unusual: ${(u.rate * 14).toFixed(2)} visits per 2 weeks at this hour` : '';
     if (kind === 'motion' && (this.o.mode?.() ?? 'away') === 'home') { this.log(`push motion ${id}: quiet (mode: home${odd})`); return; }
+    if (kind === 'ring') this.lastNear.set(camera, at);
+    else this.alertNear(id, camera, at, u.unusual).catch((err) => this.log(`near push failed: ${(err as Error).message}`));
     const last = this.lastPush.get(camera) ?? 0;
     this.lastPush.set(camera, this.now());
     if (kind === 'motion' && this.now() - last < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push motion ${id}: merged with the alert ${Math.round((this.now() - last) / 1000)} s ago`); return; }
@@ -297,8 +334,10 @@ export class Recorder {
   private pushPerson(id: string, camera: string, at: number, text: string | null) {
     if (this.personPushed.has(id) || (this.o.mode?.() ?? 'away') !== 'away') return;
     this.personPushed.add(id);
-    this.pusher.notify({ kind: 'person', title: 'Person at the door', body: text ?? `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` })
-      .catch((err) => this.log(`person push failed: ${(err as Error).message}`));
+    const p = { kind: 'person' as const, title: 'Person at the door', body: text ?? `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` };
+    const failed = (err: Error) => this.log(`person push failed: ${err.message}`);
+    this.pusher.notify(p).catch(failed);
+    (this.near.get(id)?.answer ?? Promise.resolve(true)).then((near) => near && !this.rung.has(id) ? this.pusher.notify(p, 'nearPerson') : 0).catch(failed);
   }
 
   /** Sound labels for the visit; a transcript if it was a ring; "Someone knocked" if a live motion turns out to be a knock. */
@@ -384,7 +423,7 @@ export class Recorder {
   private async saveClip(cam: CameraSource, id: string, kind: () => EventKind, raw: string, dir: string,
     o: { durationS: number; source: 'ring' | 'porch'; snapshot: string | null; bytes: number; at: number; live: boolean }) {
     const clip = join(dir, 'clip.mp4'), frame = join(dir, 'frame.jpg');
-    await faststart(raw, clip);
+    await Promise.all([faststart(raw, clip), o.live ? this.judgeNear(id, raw) : null]);
     const patch: Record<string, unknown> = { status: 'ready', durationS: o.durationS, endedAt: this.now(), source: o.source };
     patch.clip = await this.store.upload(`events/${id}/clip.mp4`, clip, 'video/mp4');
     let bytes = o.bytes + statSync(clip).size;

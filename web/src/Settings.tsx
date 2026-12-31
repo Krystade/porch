@@ -88,6 +88,7 @@ export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }
         {loadErr && <div className="note err" role="status">Couldn't load this phone's alert settings. <button className="inline-link" onClick={reload}>Retry</button></div>}
         <Switch label="Rings" sub="Someone pressed the doorbell" on={p.rings} disabled={off} onClick={() => toggle('rings')} />
         <Switch label="Motion" sub="Anything moving at the door" on={p.motion} disabled={off} onClick={() => toggle('motion')} />
+        {p.motion && <Switch label="Only near the door" sub="Skip people walking past. The alert comes about a minute later" on={!!p.nearOnly} disabled={off} onClick={() => toggle('nearOnly')} />}
         {p.motion && <Switch label="Only people" sub="Skip motion with nobody in it (Ring's labels, during its plan)" on={p.peopleOnly} disabled={off} onClick={() => toggle('peopleOnly')} />}
         <Switch label="Packages" sub="Delivered, and still out there 2 h later" on={p.packages} disabled={off} onClick={() => toggle('packages')} />
         <Switch label="Daily summary" sub="Today at the door, at 9 PM" on={p.summary} disabled={off} onClick={() => toggle('summary')} />

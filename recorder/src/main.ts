@@ -11,6 +11,7 @@ import { serveTestPush } from './testpush.ts';
 import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
 import { listener } from './listen.ts';
+import { nearDoor } from './near-door.ts';
 import { fileLog, guardProcess, optional, rateLimited, setupOrExit, singleInstance, startWithRetry } from './ops.ts';
 
 const log = fileLog(paths.log);
@@ -61,7 +62,7 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
   const watchMode = () => store.db.doc('status/mode').onSnapshot((d) => { const m = d.get('mode'); if (m && m !== mode) { mode = m; log(`mode: ${m}`); } },
     (e) => { log(`mode watch failed: ${e.message}; retrying in 1 min`); setTimeout(watchMode, 60_000); });
   watchMode();
-  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode,
+  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode, nearDoor,
     listen: listener(join(import.meta.dirname, '..', '.models'), log) });
   stop = () => Promise.race([rec.idle(), new Promise<void>((r) => setTimeout(r, 20_000))]);
 

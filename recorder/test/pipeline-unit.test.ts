@@ -99,6 +99,83 @@ describe('unusual activity follows each phone\'s settings', () => {
   });
 });
 
+describe('"Only near the door" phones', () => {
+  const people = (o: Record<string, unknown> = {}) => {
+    const s = setup({ clipSeconds: 1, nearDoor: async () => ({ near: verdict, share: 0, left: 0 }), ...o });
+    s.device('all', { rings: true, motion: true }); s.device('near', { rings: true, motion: true, nearOnly: true }); s.device('both', { rings: false, motion: true, nearOnly: true, peopleOnly: true });
+    s.device('ppl', { rings: false, motion: true, peopleOnly: true });
+    return s;
+  };
+  const cam = () => camera({ record: async (f: string) => { copyFileSync(src, f); } });
+  const settle = () => new Promise((r) => setTimeout(r, 50));
+  const got = (sent: { to: string; title: string }[]) => sent.map((s) => `${s.to}:${s.title}`).sort();
+  let verdict = false;
+  it('hear nothing of a passer-by; the others still do', async () => {
+    verdict = false;
+    const { sent, rec } = people();
+    await rec.handle(cam(), { kind: 'motion', at: Date.now(), person: true });
+    await rec.idle(); await settle();
+    expect(got(sent)).toEqual(['all:Motion at the door', 'ppl:Person at the door']);
+  });
+  it('are alerted when someone comes up to the door, even right after a passer-by', async () => {
+    verdict = false;
+    const { sent, rec } = people();
+    const t = Date.now();
+    await rec.handle(cam(), { kind: 'motion', at: t - 40_000 });
+    await rec.idle(); await settle();
+    sent.length = 0; verdict = true;
+    await rec.handle(cam(), { kind: 'motion', at: t });
+    await rec.idle(); await settle();
+    expect(got(sent)).toEqual(['near:Someone at the door']);   // 'all' was told 40 s ago
+    sent.length = 0;
+    await rec.handle(cam(), { kind: 'motion', at: t + 30_000 });
+    await rec.idle(); await settle();
+    expect(sent).toEqual([]);   // the same visit
+  });
+  it('with "Only people" too: a person at the door, once', async () => {
+    verdict = true;
+    const { sent, rec } = people();
+    await rec.handle(cam(), { kind: 'motion', at: Date.now(), person: true });
+    await rec.idle(); await settle();
+    expect(got(sent)).toEqual(['all:Motion at the door', 'both:Person at the door', 'near:Someone at the door', 'ppl:Person at the door']);
+  });
+  it('a ring reaches them at once, and nothing about its motion follows', async () => {
+    verdict = true;
+    let done!: () => void;
+    const { sent, rec } = people();
+    const c = camera({ record: async (f: string) => { await new Promise<void>((r) => { done = r; }); copyFileSync(src, f); } });
+    const t = Date.now();
+    await rec.handle(c, { kind: 'motion', at: t });
+    await rec.handle(c, { kind: 'ring', at: t + 500 });
+    expect(got(sent)).toEqual(['all:Motion at the door', 'all:Someone rang', 'near:Someone rang']);
+    done(); await rec.idle(); await settle();
+    expect(sent).toHaveLength(3);
+  });
+  it('are alerted when there is no clip, it cannot be read, or the answer takes too long', async () => {
+    const none = people();
+    await none.rec.handle(camera(), { kind: 'motion', at: Date.now() });   // records nothing
+    await none.rec.idle(); await settle();
+    expect(got(none.sent)).toContain('near:Someone at the door');
+    const bad = people({ nearDoor: async () => { throw new Error('unreadable'); } });
+    await bad.rec.handle(cam(), { kind: 'motion', at: Date.now() });
+    await bad.rec.idle(); await settle();
+    expect(got(bad.sent)).toContain('near:Someone at the door');
+    let done!: () => void;
+    const slow = people({ nearWaitMs: 20 });
+    await slow.rec.handle(camera({ record: () => new Promise<void>((r) => { done = r; }) }), { kind: 'motion', at: Date.now() });
+    await settle();
+    expect(got(slow.sent)).toContain('near:Someone at the door');
+    done(); await slow.rec.idle();
+  });
+  it('Home mode keeps them quiet', async () => {
+    verdict = true;
+    const { sent, rec } = people({ mode: () => 'home' });
+    await rec.handle(cam(), { kind: 'motion', at: Date.now(), person: true });
+    await rec.idle(); await settle();
+    expect(sent).toEqual([]);
+  });
+});
+
 describe('a Firestore error never stops the recorder', () => {
   it('a failed read while adding Ring\'s labels is logged, and the next try still runs', async () => {
     const { store, logs, rec } = setup({ describeAt: [10, 60] });

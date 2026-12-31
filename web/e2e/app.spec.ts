@@ -521,6 +521,13 @@ test('home-screen app: one tap turns on ring alerts and sends a first test alert
   await page.getByRole('button', { name: 'Settings' }).click();
   await expect(page.getByRole('switch', { name: /Rings/ })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('phones')).toHaveText('1 phone gets alerts.');
+  // "Only near the door" belongs to motion alerts: it shows once they are on, and is saved for this phone.
+  const near = page.getByRole('switch', { name: /Only near the door/ });
+  await expect(near).toHaveCount(0);
+  await page.getByRole('switch', { name: /^Motion/ }).click();
+  await near.click();
+  await expect(near).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(async () => (await (await request.get(`${FS}/members/${by}/devices`, { headers: OWNER })).json()).documents?.[0]?.fields.nearOnly?.booleanValue).toBe(true);
   await page.getByTestId('test-alert').click();
   await nextRequest();
   await answer('sent', 201);

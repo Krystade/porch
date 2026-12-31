@@ -32,8 +32,9 @@ service cloud.firestore {
       match /devices/{id} {
         allow read, delete: if self(uid);
         allow create, update: if self(uid)
-          && request.resource.data.keys().hasOnly(['subscription', 'rings', 'motion', 'packages', 'summary', 'peopleOnly', 'offlineAlerts', 'ua', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['subscription', 'rings', 'motion', 'packages', 'summary', 'peopleOnly', 'nearOnly', 'offlineAlerts', 'ua', 'updatedAt'])
           && request.resource.data.get('peopleOnly', false) is bool
+          && request.resource.data.get('nearOnly', false) is bool
           && request.resource.data.get('packages', false) is bool
           && request.resource.data.get('summary', false) is bool
           && request.resource.data.get('offlineAlerts', false) is bool

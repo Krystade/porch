@@ -74,7 +74,7 @@ export function overKept(kept: { id: string; bytes?: number; keptAt?: number }[]
   }
   return { undo, keptBytes: total };
 }
-export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean; peopleOnly?: boolean }
+export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean; peopleOnly?: boolean; nearOnly?: boolean }
 
 export class Store {
   readonly db: Firestore;
