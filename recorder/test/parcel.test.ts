@@ -27,7 +27,10 @@ describe('parcels by the mat', () => {
     expect(clip([], visit, []).parcel).toBeNull();
   });
   it('a clip in which the door opens says nothing', () => expect(clip([], [room(), room(), room()], [BOX])).toMatchObject({ opened: true, parcel: null }));
-  it('someone still standing there is not a parcel', () => expect(clip([], visit, [COURIER]).parcel).toBeNull());
+  it('someone standing there as the clip starts or ends is not a parcel, and hides one', () => {
+    const LEG: Box = [55, 60, 24, 75, 30], FOOT: Box = [60, 136, 14, 24, 30];   // the foot alone would pass for a box
+    for (const [b, a] of [[[], [COURIER]], [[], [LEG, FOOT]], [[LEG, FOOT], []], [[COURIER], [BOX]]] as [Box[], Box[]][]) expect(clip(b, visit, a).parcel).toBeNull();
+  });
   it('sunlight from the side, and something further back, are not parcels', () => {
     expect(clip([], visit, [[12, 140, 15, 20, 200]]).parcel).toBeNull();
     expect(clip([], visit, [[60, 132, 20, 12, 230]]).parcel).toBeNull();

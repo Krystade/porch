@@ -125,6 +125,11 @@ describe('one run', () => {
     expect(await run(home({ lastRingPollAt: NOW - 21 * MIN }))).toEqual(['porch-ring']);
     expect(await run(home({ lastRingPollAt: null }))).toEqual(['porch-ring']);
   });
+  it('a restart while Ring is out is no sign that it is back', async () => {
+    const out = { 'status/watchdogRing': { state: 'down', since: NOW - 60 * MIN, notifiedAt: NOW - 40 * MIN } };
+    expect(await run({ ...home({ lastRingPollAt: null, startedAt: NOW - 12 * MIN }), ...out })).toEqual([]);
+    expect(await run({ ...home(), ...out })).toEqual(['porch-ring']);
+  });
   it('a PC that is off is one alert, also when the door went quiet a minute before', async () => {
     expect(await run(home({ at: NOW - 9.5 * MIN }, { at: NOW - 10.5 * MIN }))).toEqual([]);
     expect(await run(home({ at: NOW - 30 * MIN, lastRingPollAt: NOW - 30 * MIN }, { at: NOW - 30 * MIN }))).toEqual(['porch-recorder']);

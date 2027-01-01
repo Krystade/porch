@@ -55,9 +55,10 @@ export const DOOR: Watch = {
   down: (since, now) => ({ title: 'The door unlock stopped', body: `Use your code. No sign of it since ${pacificTime(since, now)}; the recorder is still on.` }),
   up: (downFor) => ({ title: 'The door unlock is back', body: `It was off for ${duration(downFor)}.` }),
 };
+export const RING_STALE_MS = 20 * 60_000;
 /** The recorder runs but can't read Ring, so visits go unnoticed. */
 export const ringWatch = (why: string | null): Watch => ({
-  tag: 'porch-ring', staleMs: 20 * 60_000,
+  tag: 'porch-ring', staleMs: RING_STALE_MS,
   down: (since, now) => ({ title: "Porch can't reach Ring", body: `No visits seen since ${pacificTime(since, now)}${why ? `: ${why}` : ''}.` }),
   up: (downFor) => ({ title: 'Porch can reach Ring again', body: `It couldn't for ${duration(downFor)}.` }),
 });

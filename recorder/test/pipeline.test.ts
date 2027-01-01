@@ -260,6 +260,9 @@ describe('packages and summary', () => {
   it('says so when one is taken while the door stayed shut', async () => {
     expect((await parcels([{ reach: 1, left: 90, opened: false, parcel: 'left' }, { reach: 1, left: 90, opened: false, parcel: 'taken' }])).got).toEqual(['Package delivered', 'Package picked up']);
   });
+  it('one nobody was told about is not reported as picked up', async () => {
+    expect((await parcels([{ reach: 1, left: 90, opened: false, parcel: 'taken' }])).got).toEqual([]);
+  });
   it('without the plan, "Only people" phones hear of whoever walks by the camera, and not of an empty porch', async () => {
     const only = { packages: false, motion: true, peopleOnly: true }, over = { cloudRecording: () => false };
     expect(await parcels([{ reach: 0.7, left: 0 }], [], only, over)).toEqual({ got: ['Person at the door'], tags: ['person'] });

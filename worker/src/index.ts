@@ -1,7 +1,7 @@
 import type { Env } from './env';
 import { accessToken, Firestore, parseServiceAccount } from './firestore';
 import { parseVapid, sendOne, vapidAuth } from './send';
-import { DOOR, optedIn, ringWatch, settled, tick, type Beat, type Deps, type Watchdog } from './watchdog';
+import { DOOR, optedIn, RING_STALE_MS, ringWatch, settled, tick, type Beat, type Deps, type Watchdog } from './watchdog';
 
 // Porch watchdog. Cron every 5 minutes (wrangler.jsonc): reads status/recorder, alerts the opted-in devices when the
 // heartbeat is over 10 minutes old and again when it returns, and keeps its state in status/watchdog. While the recorder
@@ -33,10 +33,13 @@ async function run(env: Env, now: number) {
   if (r.saved) console.log(`watchdog: ${r.saved.state} since ${new Date(r.saved.since).toISOString()}`);
   if (!settled(now, beat, r.saved ?? await stored('status/watchdog'))) return;
   const at = (v: unknown): Beat | null => (typeof v === 'number' ? { at: v } : null);
+  // Ring never read since the start counts from the start, once that is long enough ago to mean something: a fresh start
+  // is no sign that Ring is back.
+  const sinceStart = typeof rec?.startedAt === 'number' && now - rec.startedAt > RING_STALE_MS ? rec.startedAt : null;
   // One failing must not keep the other from being checked.
   const rest = await Promise.allSettled([
     tick(deps('status/watchdogDoor', async () => at((await db.get('status/door'))?.at)), DOOR),
-    tick(deps('status/watchdogRing', async () => at(rec?.lastRingPollAt ?? rec?.startedAt)), ringWatch(typeof rec?.lastError === 'string' ? rec.lastError : null)),
+    tick(deps('status/watchdogRing', async () => at(rec?.lastRingPollAt ?? sinceStart)), ringWatch(typeof rec?.lastError === 'string' ? rec.lastError : null)),
   ]);
   for (const x of rest) if (x.status === 'rejected') throw x.reason;
 }

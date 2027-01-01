@@ -221,7 +221,7 @@ export class Recorder {
       await this.store.addTags(id, d.tags, { names: d.names, description: d.description });
       if (kind === 'motion' && tags.includes('person') && !(ev.tags ?? []).includes('person') && ev.status !== 'missed' && this.now() - at < 15 * 60_000)
         this.pushPerson(id, cam.name, at, d.names.length ? `${d.names.join(' & ')} at the door` : d.description);
-      if (tags.includes('package') && !(ev.tags ?? []).includes('package') && ev.status !== 'missed') this.packageArrived(cam, id, at, d.description);
+      if (tags.includes('package') && !(ev.tags ?? []).includes('package') && ev.status !== 'missed') void this.packageArrived(cam, id, at, d.description);
       return !!d.description || i >= delays.length - 1;   // labels can come before the sentence: keep trying for it
     };
     const attempt = async () => {
@@ -235,17 +235,18 @@ export class Recorder {
   /** Per camera, the visit whose parcel nobody has come for yet. */
   private outThere = new Map<string, string>();
   /** "Package delivered", then "still at the door" after `packageCheckMs` unless the door opened or a person was there since. */
-  private packageArrived(cam: CameraSource, id: string, at: number, description: string | null) {
+  private async packageArrived(cam: CameraSource, id: string, at: number, description: string | null) {
     const url = `${this.o.appUrl ?? ''}?e=${id}`;
-    this.pusher.notify({ kind: 'package', title: 'Package delivered', body: description ?? `At ${cam.name}, ${clockOf(at)}`, url, tag: `pkg-${id}` })
-      .catch((e) => this.log(`package push failed: ${e.message}`));
     this.outThere.set(cam.id, id);
+    await this.pusher.notify({ kind: 'package', title: 'Package delivered', body: description ?? `At ${cam.name}, ${clockOf(at)}`, url, tag: `pkg-${id}` })
+      .catch((e) => this.log(`package push failed: ${e.message}`));
     setTimeout(async () => {
       if (this.outThere.get(cam.id) !== id) return;
       this.outThere.delete(cam.id);
-      const since = await this.store.eventsBetween(at + 60_000, this.now()).catch(() => null);
+      // The clips say when the door opened. Without them, anyone seen since may have taken it in.
+      const since = this.o.nearDoor ? [] : await this.store.eventsBetween(at + 60_000, this.now()).catch(() => null);
       if (!since || since.some((e) => e.cameraId === cam.id && (e.tags ?? []).includes('person'))) return;
-      await this.pusher.notify({ kind: 'package', title: 'Package still at the door?', body: `Delivered ${clockOf(at)} and nobody's been to the door since.`, url, tag: `pkg-${id}` })
+      await this.pusher.notify({ kind: 'package', title: 'Package still at the door?', body: `Delivered ${clockOf(at)} and the door hasn't opened since.`, url, tag: `pkg-${id}` })
         .catch(() => {});
     }, this.o.packageCheckMs ?? 2 * 3600_000).unref?.();
   }
@@ -328,13 +329,15 @@ export class Recorder {
       const n = await this.o.nearDoor(clip);
       this.log(`near the door ${id}: reach ${n.reach.toFixed(2)}${n.left ? `, left behind ${n.left}` : ''}${this.near.get(id)?.reach ? `; live said ${this.near.get(id)!.reach.toFixed(2)}` : ''}`);
       this.near.get(id)?.end(n);
-      if (n.opened || n.parcel === 'taken') this.outThere.delete(cam.id);
+      // Only one that was announced can be missed.
+      const waited = (n.opened || n.parcel === 'taken') && this.outThere.delete(cam.id);
       // Without Ring's plan nothing else says it was a person: someone standing up and moving is one.
       if (n.reach > 0 && cam.cloudRecording?.() === false) {
         const ev = await this.store.getEvent(id);
         if (ev && !(ev.tags ?? []).includes('person')) { await this.store.addTags(id, ['person']); if (ev.kind === 'motion') this.pushPerson(id, cam.name, at, null); }
       }
-      if (n.parcel) { this.log(`parcel ${n.parcel} ${id}`); await this.parcel(cam, id, at, n.parcel); }
+      if (n.parcel) this.log(`parcel ${n.parcel} ${id}`);
+      if (n.parcel === 'left' || (n.parcel && waited)) { await this.parcel(cam, id, at, n.parcel); }
     } catch (err) { this.log(`near the door ${id}: can't tell: ${(err as Error).message}`); this.near.get(id)?.end(null); }
   }
   /** Seen on the floor by the mat. Ring's own label for the same visit then adds nothing. */
@@ -347,7 +350,7 @@ export class Recorder {
       const ev = await this.store.getEvent(id);
       if ((ev?.tags ?? []).includes('package')) return;
       await this.store.addTags(id, ['package']);
-      this.packageArrived(cam, id, at, ev?.description ?? null);
+      await this.packageArrived(cam, id, at, ev?.description ?? null);
     } catch (err) { this.log(`parcel alert for ${id} failed: ${(err as Error).message}`); }
   }
   /** Each phone has its own line, so phones are alerted line by line, each as soon as it's crossed. */

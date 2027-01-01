@@ -83,9 +83,11 @@ export function judge(pictures: Uint8Array[], shut: Float32Array[] = []): NearDo
   if (pictures.length < 4) throw new Error('clip too short to tell');
   // The second furthest: one odd picture doesn't count.
   const all = pictures.slice(2).map((p, i) => reach(pictures[i], p)).sort((p, q) => q - p);
-  const mat = change(steady(pictures.slice(0, 3)), steady(pictures.slice(-3)), MAT);
+  const a = steady(pictures.slice(0, 3)), z = steady(pictures.slice(-3)), mat = change(a, z, MAT);
   const door = shut.length ? opened(pictures, shut) : null;
-  return { reach: all[1], left: biggestPatch(mat.map((v) => v > 30), MAT[1] - MAT[0]), opened: door, parcel: door === false ? parcel(pictures) : null };
+  return { reach: all[1], left: biggestPatch(mat.map((v) => v > 30), MAT[1] - MAT[0]), opened: door, 
+    // Someone at the door in the first or last pictures hides the floor, or looks like something on it.
+    parcel: door === false && reach(a, z) < NEAR_LINE ? parcel(pictures) : null };
 }
 
 export function nearDoor(clip: string, shut: Float32Array[] = []): Promise<NearDoor> {

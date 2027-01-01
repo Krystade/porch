@@ -18,5 +18,5 @@ if (existing) {
   await store.db.recursiveDelete(store.db.collection(`members/${user.uid}/devices`));
 }
 await store.db.doc(`members/${user.uid}`).set({ name: 'Household', email: HOUSEHOLD_EMAIL }, { merge: true });
-console.log(existing ? 'Code changed. Every phone has to type the new one.' : 'Household code set. Open https://krystade.github.io/porch/ and type it.');
+console.log(existing ? 'Code changed. Every phone has to type the new one. One with Porch open right now can stay in for up to an hour.' : 'Household code set. Open https://krystade.github.io/porch/ and type it.');
 process.exit(0);

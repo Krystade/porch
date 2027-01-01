@@ -29,7 +29,8 @@ export class DoorLock {
   /** A command is on its way to the lock. */
   get busy() { return this.working > 0; }
   constructor(private d: DoorLockDeps) {}
-  private known(locked: boolean | null, who?: string) { if (locked) this.d.owed?.(false); this.d.state?.(locked, who); }
+  private reminder: NodeJS.Timeout | undefined;
+  private known(locked: boolean | null, who?: string) { if (locked) { clearTimeout(this.reminder); this.d.owed?.(false); } this.d.state?.(locked, who); }
 
   /** Connects ahead of time, so a match doesn't wait for it. */
   prepare() {
@@ -71,7 +72,7 @@ export class DoorLock {
     await this.tell(ok ? 'Front door unlocked' : sent ? 'Front door may be unlocked' : "Couldn't unlock the front door",
       ok ? (button ? 'With the button in Porch.' : how === 'time' ? `For ${name}: face matched during an access time.` : `For ${name}: face and phone matched.`)
         : sent ? `The lock didn't confirm it opened${button ? '' : ` for ${name}`}. Check that it's locked.` : button ? "The lock isn't answering. Use the code." : `${name} is at the door. Use the code.`, sent && !ok);
-    if (sent) setTimeout(() => void this.remind(), this.d.remindMs ?? 5 * 60_000).unref?.();
+    if (sent) { clearTimeout(this.reminder); this.reminder = setTimeout(() => void this.remind(), this.d.remindMs ?? 5 * 60_000); this.reminder.unref?.(); }
     return opened ? 'opened' : ok ? 'already' : null;
   }
   /** Locks the door again, unless someone already has. With the button in Porch only a failure is worth an alert. */

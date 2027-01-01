@@ -76,8 +76,7 @@ if (!once) keepListening(store.db.collection('access'), (s) => {
   const tell = async () => {
     const more = opened(toldTimes!, all);
     const n = more.length ? await alert('Access time changed', `${more.map(accessLabel).join('; ')}. The door opens by face then.`, 'access').catch((e) => { log(`access alert failed: ${(e as Error).message}`); return 0; }) : 1;
-    if (all !== latestTimes) return;   // changed again meanwhile: that one's alert covers both
-    if (n || !left--) toldTimes = all; else tellTimes = setTimeout(() => void tell(), 60_000);
+    if (n || !left--) toldTimes = all; else if (all === latestTimes) tellTimes = setTimeout(() => void tell(), 60_000);
   };
   latestTimes = all;
   clearTimeout(tellTimes);
@@ -123,7 +122,7 @@ const saved = readSaved(paths.probeToken);
 if (!saved) { log('no sign-in: run npm -w recorder run ring-login -- probe'); process.exit(1); }
 const api = new RingApi({ refreshToken: saved.value, ffmpegPath: ffmpegPath(), cameraStatusPollingSeconds: 120, controlCenterDisplayName: 'Porch door trial' });
 api.onRefreshTokenUpdated.subscribe(({ newRefreshToken }) => { if (newRefreshToken) writeAtomic(paths.probeToken, newRefreshToken); });
-const { raw, cams } = await findDoorbells(api, log, new RingLink(log)).catch((e) => giveUp(`Ring can't be reached (${(e as Error).message})`));
+const { raw, cams } = await Promise.race([findDoorbells(api, log, new RingLink(log)), new Promise<never>((_, no) => setTimeout(() => no(new Error('no answer in 2 min')), 120_000).unref())]).catch((e) => giveUp(`Ring can't be reached (${(e as Error).message})`));
 if (!cams.length) await giveUp('no doorbell found');
 const cam = cams[0];
 
@@ -222,7 +221,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
             viewed = at;
             const r = after.clear.see(viewOf(f), found.length, at);
             if (r.state !== after.state) log(`door: ${after.state = r.state}`);
-            if (r.lock && after.opened) { log('nobody in view for 15 s: locking'); after.done = done = true; call.stop(); void lock.lockAgain().catch((e) => log(`locking failed: ${(e as Error).message}`)); }
+            if (r.lock && after.opened && !lock.busy) { log('nobody in view for 15 s: locking'); after.done = done = true; call.stop(); void lock.lockAgain().catch((e) => log(`locking failed: ${(e as Error).message}`)); }
             continue;
           }
           first ??= viewOf(f);
@@ -306,7 +305,8 @@ serveDoorAsks(store.db, {
     log('UNLOCKING with the button in Porch');
     // Nobody saw the door shut beforehand, so it's compared with saved pictures of it shut.
     const mine: After | null = after && !after.done ? null : { clear: new ClearWatch(shutViews), until: Date.now() + AFTER_MS, state: '', opened: false, done: false };
-    if (mine) after = mine;
+    // Pressed again: whoever did gets the full 15 s.
+    if (mine) after = mine; else after!.clear = new ClearWatch(shutViews);
     const sent = lock.unlock('Porch button', 'button').catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; });
     if (mine) void look('the button in Porch', Date.now(), AFTER_MS);   // already looking: that call goes on to watch the door
     const got = await sent;
