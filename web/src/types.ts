@@ -8,6 +8,6 @@ export interface PorchEvent {
   names?: string[]; description?: string | null; unusual?: boolean; transcript?: string | null; source?: 'ring' | 'porch';
 }
 export interface StorageStatus { at: number; rollingBytes: number; keptBytes: number; limitBytes: number; keptLimitBytes: number; oldestAt: number | null }
-export interface CameraStatus { id: string; name: string; model?: string; battery?: number | null; wifi?: number | null; wired?: boolean }
+export interface CameraStatus { id: string; name: string; model?: string; battery?: number | null; wifi?: number | null; wired?: boolean; /** Ring has lost the doorbell. */ offline?: boolean }
 /** ringOk false: the PC runs but can't read Ring; lastError says why. */
 export interface RecorderStatus { at: number; cameras?: CameraStatus[]; ringOk?: boolean; lastError?: string | null }

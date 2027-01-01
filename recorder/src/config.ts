@@ -28,6 +28,7 @@ export const paths = {
   relock: join(SECRETS, 'relock.json'),
   lockBattery: join(SECRETS, 'lock-battery.json'),
   doorbellBattery: join(SECRETS, 'doorbell-battery.json'),
+  doorbellOffline: join(SECRETS, 'doorbell-offline.json'),
   log: join(SECRETS, 'recorder.log'),
   tmp: join(ROOT, 'clips'),
 };

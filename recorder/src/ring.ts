@@ -206,8 +206,14 @@ export class RingCameraSource implements CameraSource {
     return [...out.values()];
   }
   async liveCall() { await pickCard(); return this.cam.startLiveCall() as any; }
+  /** For the log: which Wi-Fi it was last on, and what Ring says about it. */
+  async network(): Promise<string> {
+    const h = await this.cam.getHealth() as { wifi_name?: string; latest_signal_strength?: number; updated_at?: string } | undefined;
+    return `${this.cam.data.alerts?.connection ?? 'unknown'}, Wi-Fi ${h?.wifi_name ?? '?'} at ${h?.latest_signal_strength ?? '?'} dBm, as of ${h?.updated_at ?? '?'}`;
+  }
   async health() {
-    const base = this.cam.model === 'Unknown Model' ? {} : { model: this.cam.model };
+    // The library reads the device list again every two minutes.
+    const base = { ...(this.cam.model === 'Unknown Model' ? {} : { model: this.cam.model }), offline: this.cam.isOffline };
     if (this.rest) {
       // Fresh numbers every heartbeat from the same device list ring.com uses (works for shared users too).
       const { devices } = await this.get<{ devices: any[] }>('https://api.ring.com/device_info/v3/devices', 'device health');

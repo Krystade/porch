@@ -641,6 +641,13 @@ test('what the door is doing, and trouble reaching Ring, show in the app', async
   await expect(page.getByRole('alert')).toContainText("New visits won't show here");
   await patch('status/recorder', { ringOk: { booleanValue: true }, lastError: { nullValue: null } });
   await expect(page.getByTestId('recorder-state')).toContainText('Recorder on');
+  const camera = (await (await request.get(`${FS}/status/recorder`, { headers: OWNER })).json()).fields.cameras;
+  const lost = structuredClone(camera); lost.arrayValue.values[0].mapValue.fields.offline = { booleanValue: true };
+  await patch('status/recorder', { cameras: lost });
+  await expect(page.getByTestId('recorder-state')).toHaveText('Doorbell offline');
+  await expect(page.getByRole('alert')).toContainText("until it's back on the Wi-Fi");
+  await patch('status/recorder', { cameras: camera });
+  await expect(page.getByTestId('recorder-state')).toContainText('Recorder on');
 });
 
 test('sort faces: select all and a person, undo, drag one, a new name, delete', async ({ page, request }) => {

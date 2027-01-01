@@ -17,10 +17,11 @@ import { useMode, useDaySnaps, usePeople, type Person, type Snap as SnapDoc } fr
 import { visitColor, whoIn } from './colors';
 import { kindName, titleOf } from './visits';
 
+const DOORBELL_OFFLINE = 'Doorbell offline';
 export function recorderState(s: RecorderStatus | null, now: number) {
   if (!s) return { online: false, since: null as number | null, trouble: null };
   const online = now - s.at < RECORDER_STALE_MS;
-  return { online, since: s.at, /** Runs, but can't see who comes by. */ trouble: online && s.ringOk === false ? s.lastError ?? "Can't reach Ring" : null };
+  return { online, since: s.at, /** Runs, but can't see who comes by. */ trouble: !online ? null : s.ringOk === false ? s.lastError ?? "Can't reach Ring" : s.cameras?.[0]?.offline ? DOORBELL_OFFLINE : null };
 }
 
 export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToInstall }: {
@@ -92,7 +93,7 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
       )}
       {/* This phone's own outage isn't the PC's: no red banner while offline, on a load error, or before anything loaded. */}
       {!offline && rec.trouble && (
-        <div className="banner" role="alert"><b>{rec.trouble}.</b> New visits won't show here until the home PC can read Ring again.</div>
+        <div className="banner" role="alert"><b>{rec.trouble}.</b> New visits won't show here until {rec.trouble === DOORBELL_OFFLINE ? "it's back on the Wi-Fi" : 'the home PC can read Ring again'}.</div>
       )}
       {asked && sel === asked && list !== 'loading' && !ev.fromCache && !ev.error && !events?.some((e) => e.id === asked) && (
         <div className="offbar" data-testid="gone-bar"><span>That visit isn't here{events?.length ? '. Showing the latest one.' : '.'}</span></div>
