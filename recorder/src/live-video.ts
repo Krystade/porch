@@ -3,9 +3,10 @@
 // picture until the next full one, up to 4 s later. Here packets are put back in order first, waiting a moment for the
 // missing ones. ffmpeg is also started before the call instead of after its answer.
 import { spawn } from 'node:child_process';
-import type { Frame } from './faces.ts';
+import { createInterface } from 'node:readline';
 import { ffmpegPath } from './ffmpeg.ts';
 import { FRAME, FrameCutter } from './frames.ts';
+import { TWO_VIEWS, type View, split } from './hall.ts';
 
 export interface Packet { header: { sequenceNumber: number; marker: boolean }; payload: Buffer }
 /** How long a missing packet holds the picture up. Asking for it again and getting it takes a round trip or two. */
@@ -84,16 +85,20 @@ const EVERY = 3;
 export class LiveVideo {
   readonly order = new Reorder();
   private ff; private unpack = new Unpack(); private timer: NodeJS.Timeout | undefined; private asked = 0; private sub: { unsubscribe(): void } | null = null;
-  constructor(onFrames: (f: Frame[]) => void, log: (m: string) => void) {
-    const cut = new FrameCutter();
-    this.ff = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-probesize', '32', '-analyzeduration', '0', '-flags', 'low_delay', '-f', 'h264', '-i', 'pipe:0',
-      '-an', '-vf', `select=not(mod(n\\,${EVERY})),scale=${FRAME}:${FRAME}:force_original_aspect_ratio=decrease,pad=${FRAME}:${FRAME}:0:0`,
+  constructor(onFrames: (f: View[]) => void, log: (m: string) => void) {
+    const cut = new FrameCutter(FRAME, 2 * FRAME);
+    this.ff = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'level+info', '-probesize', '32', '-analyzeduration', '0', '-flags', 'low_delay', '-f', 'h264', '-i', 'pipe:0',
+      '-an', '-vf', `select=not(mod(n\\,${EVERY})),${TWO_VIEWS}`,
       '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.ff.on('error', (e) => log(`ffmpeg: ${e.message}`));
     this.ff.stdin.on('error', () => { /* it stopped first */ });
-    this.ff.stdout.on('data', (b: Buffer) => { const got = cut.push(b); if (got.length) onFrames(got); });
-    let said = 0;
-    this.ff.stderr.on('data', (b: Buffer) => { if (!this.over && said++ < 5) log(`ffmpeg: ${String(b).trim().slice(0, 200)}`); });
+    this.ff.stdout.on('data', (b: Buffer) => { const got = cut.push(b); if (got.length) onFrames(got.map(split)); });
+    let said = 0, sized = '';
+    createInterface({ input: this.ff.stderr }).on('line', (l) => {
+      const size = l.match(/\[info\].*Video: h264.*?, (\d{3,4}x\d{3,4})/)?.[1];
+      if (size && size !== sized) log(`the doorbell sends ${sized = size}`);
+      if (!this.over && /\[(error|fatal|panic)\]/.test(l) && said++ < 5) log(`ffmpeg: ${l.trim().slice(0, 200)}`);
+    });
   }
   attach(call: Call) {
     call.connection.onCallAnswered.subscribe((sdp) => { const s = settings(sdp); if (s.length) this.write(s); });

@@ -13,8 +13,9 @@ import { DoorLock } from './door-lock.ts';
 import { heedKeeper } from './keep-running.ts';
 import { ClearWatch, viewOf } from './door-view.ts';
 import { accessToken, doorSwitch, setSwitch } from './door-switch.ts';
-import { type Frame, faceEngine } from './faces.ts';
+import { faceEngine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
+import { type View, facesIn } from './hall.ts';
 import { LiveVideo } from './live-video.ts';
 import { LINES, NearWatch, lineOf, small } from './near-door.ts';
 import { fileLog, guardProcess, readSaved, singleInstance, writeAtomic } from './ops.ts';
@@ -140,8 +141,8 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
   let call: any = null, video: LiveVideo | null = null, timer: NodeJS.Timeout | undefined, ask: NodeJS.Timeout | undefined, seen = 0;
   near = new NearWatch();
   try {
-    let newest: Frame | null = null, viewed = 0, busy = false, checked = 0, faces = 0, best = -1, done = false, lost = 0, told = 0, faceAt = 0, stopped = false;
-    const nearby = (got: Frame[]) => {
+    let newest: View | null = null, viewed = 0, busy = false, checked = 0, faces = 0, best = -1, done = false, lost = 0, told = 0, faceAt = 0, stopped = false;
+    const nearby = (got: View[]) => {
       const now = Date.now();
       if (video && video.order.lost !== lost) { lost = video.order.lost; near.damaged(now); }
       const r = near.see(small(got[got.length - 1]), now);
@@ -170,8 +171,9 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
           if (!after && !want.unlock) { first ??= viewOf(f); continue; }
           if (after && at - viewed < VIEW_MS) continue;
           checked++;
-          const found = (await engine!.detect(f)).filter((q) => q.w >= MIN_FACE);
           if (after) {
+            // The whole picture only: someone far down the hall is no reason to leave the door unlocked.
+            const found = (await engine!.detect(f)).filter((q) => q.w >= MIN_FACE);
             viewed = at;
             const r = after.clear.see(viewOf(f), found.length, at);
             if (r.state !== after.state) log(`door: ${after.state = r.state}`);
@@ -179,12 +181,13 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
             continue;
           }
           first ??= viewOf(f);
+          const found = await facesIn(engine!, f, MIN_FACE);
           if (found.length) faceAt = at;
-          for (const face of found) {
-            const r = door.face(await engine!.embed(f, face), at);
+          for (const { face, from } of found) {
+            const r = door.face(await engine!.embed(from, face), at);
             if (!faces++) log(`first face after ${took()}`);
             best = Math.max(best, r.score);
-            if (r.name) log(`${r.name} matches (${r.score.toFixed(2)}) after ${took()}`);
+            if (r.name) log(`${r.name} matches (${r.score.toFixed(2)}, ${Math.round(face.w)} px) after ${took()}`);
             if (r.open) {
               const real = !once && (r.alone ? !!doorSwitch().lockId : doorSwitch().on);
               log(`${real ? 'UNLOCKING' : 'WOULD HAVE UNLOCKED'} for ${r.name}, ${took()} after ${why}`);

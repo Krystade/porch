@@ -10,14 +10,14 @@ export const rawVideo = (fps: number) => ['-an', '-vf', `fps=${fps},scale=${FRAM
 /** Cuts ffmpeg's raw output back into frames. */
 export class FrameCutter {
   private buf: Buffer; private have = 0; private bytes: number;
-  constructor(private size = FRAME) { this.bytes = size * size * 3; this.buf = Buffer.alloc(this.bytes); }
+  constructor(private size = FRAME, private height = size) { this.bytes = size * height * 3; this.buf = Buffer.alloc(this.bytes); }
   push(chunk: Buffer): Frame[] {
     const out: Frame[] = [];
     for (let i = 0; i < chunk.length;) {
       const n = Math.min(this.bytes - this.have, chunk.length - i);
       chunk.copy(this.buf, this.have, i, i + n);
       this.have += n; i += n;
-      if (this.have === this.bytes) { out.push({ data: this.buf, width: this.size, height: this.size }); this.buf = Buffer.alloc(this.bytes); this.have = 0; }
+      if (this.have === this.bytes) { out.push({ data: this.buf, width: this.size, height: this.height }); this.buf = Buffer.alloc(this.bytes); this.have = 0; }
     }
     return out;
   }

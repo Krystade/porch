@@ -1,5 +1,6 @@
 import type { Env } from './env';
 import { accessToken, Firestore, parseServiceAccount } from './firestore';
+import { home } from './home';
 import { parseVapid, sendOne, vapidAuth } from './send';
 import { optedIn, tick, type Beat, type Watchdog } from './watchdog';
 
@@ -34,9 +35,10 @@ async function run(env: Env, now: number) {
 }
 
 export default {
-  async fetch(req: Request): Promise<Response> {
+  async fetch(req: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(req.url);
     if (req.method === 'GET' && pathname === '/') return new Response('ok');
+    if (req.method === 'POST' && pathname === '/home') return home(req, env, Date.now());
     return new Response('not found', { status: 404 });
   },
   async scheduled(c: ScheduledController, env: Env): Promise<void> {

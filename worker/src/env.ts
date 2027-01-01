@@ -10,4 +10,6 @@ export interface Env {
   VAPID_PRIVATE?: string;
   /** Secret: the VAPID `sub` (a URL or mailto:). */
   VAPID_SUBJECT?: string;
+  /** Secret: what a phone sends with "I'm home" (recorder/.secrets/home-token.txt). Without it, POST /home is off. */
+  HOME_TOKEN?: string;
 }
