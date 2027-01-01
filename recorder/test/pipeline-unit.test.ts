@@ -132,6 +132,19 @@ describe('"Only near the door" phones', () => {
     await rec.idle(); await settle();
     expect(sent).toEqual([]);   // the same visit
   });
+  it('someone who stays is one alert, for 5 min', async () => {
+    verdict = true;
+    let t = Date.now() - 600_000; const from = t, at: number[] = [];
+    const { sent, rec } = people({ now: () => t });
+    for (const s of [0, 90, 180, 270, 360]) {
+      t = from + s * 1000; sent.length = 0;
+      await rec.handle(cam(), { kind: 'motion', at: t });
+      await rec.idle(); await settle();
+      if (got(sent).includes('near:Someone at the door')) at.push(s);
+      expect(got(sent).includes('all:Motion at the door')).toBe(at.at(-1) === s);
+    }
+    expect(at).toEqual([0, 360]);
+  });
   it('with "Only people" too: a person at the door, once', async () => {
     verdict = true;
     const { sent, rec } = people();

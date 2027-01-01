@@ -11,6 +11,7 @@ import { LEFT_CELLS, type NearDoor, lineOf } from './near-door.ts';
 import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 import { retry } from './ops.ts';
+import { Stays } from './stay.ts';
 
 export type Mode = 'home' | 'away' | 'disarmed';
 export interface RecorderOptions {
@@ -109,6 +110,8 @@ export class Recorder {
     this.clipSeconds = o.clipSeconds ?? 30;
     this.log = o.log ?? (() => {});
     this.now = o.now ?? Date.now;
+    const gap = o.mergeAlertsMs ?? 120_000;
+    this.stays = new Stays(gap); this.nearStays = new Stays(gap);
     mkdirSync(o.tmpDir, { recursive: true });
   }
 
@@ -360,20 +363,18 @@ export class Recorder {
   }
   /** The motion alert for "Near the door" phones. They hear nothing of passers-by, so only a ring or an alert they
    * did get within 2 min counts as the same visit. */
-  private lastNear = new Map<string, number>();
+  private nearStays: Stays;
   private alertNear(id: string, camera: string, at: number, unusual: boolean) {
     this.eachLine('near', id, async (only, line) => {
       if (this.rung.has(id)) return;
-      const key = `${camera} ${line}`, last = Math.max(this.lastNear.get(key) ?? 0, this.lastNear.get(camera) ?? 0);
-      if (Math.abs(at - last) < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push near ${id}: merged with an earlier alert`); return; }
-      this.lastNear.set(key, at);
+      if (this.nearStays.same(at, `${camera} ${line}`, camera)) { this.log(`push near ${id}: merged with an earlier alert`); return; }
       const n = await this.pusher.notify({ kind: 'motion', title: unusual ? 'Unusual activity at the door' : 'Someone at the door', body: `${camera} · ${timeLabel(at)}${unusual ? ' · rare at this hour' : ''}`, tag: id,
         url: `${this.o.appUrl ?? '/porch/'}?e=${id}` }, 'near', () => this.rung.has(id), only);
       if (n) this.log(`push near ${id}: ${n} device(s), ${Math.round((this.now() - at) / 1000)} s after it started`);
     }).catch((err) => this.log(`near push failed: ${(err as Error).message}`));
   }
 
-  private lastPush = new Map<string, number>();
+  private stays: Stays;
   /** Visit start times for the last 28 days: loaded once, then appended (one query, not one per visit). */
   private history: Promise<number[]> | null = null;
   private seen(at: number) {
@@ -381,7 +382,7 @@ export class Recorder {
     return this.history.then((h) => { const u = unusualness(at, h, this.now()); if (!h.includes(at)) h.push(at); return u; });
   }
   private personPushed = new Set<string>();
-  /** Single-event alerts: a motion within 2 min of the last alert from this door is the same visit, so it stays quiet.
+  /** Single-event alerts: a motion within 2 min of the last one at this door is the same visit, so it stays quiet.
    * "People only" phones get motion only once a person is seen (now, or later from the camera service's labels).
    * A visit that's rare for this time of day says so, but goes to the same phones: Home mode and "Only people" still
    * hold for unusual motion, and an unusual ring alerts like any ring. */
@@ -400,11 +401,10 @@ export class Recorder {
     if (u.unusual) await this.store.updateEvent(id, { unusual: true }).catch(() => {});
     const odd = u.unusual ? `, unusual: ${(u.rate * 14).toFixed(2)} visits per 2 weeks at this hour` : '';
     if (kind === 'motion' && (this.o.mode?.() ?? 'away') === 'home') { this.log(`push motion ${id}: quiet (mode: home${odd})`); return; }
-    if (kind === 'ring') this.lastNear.set(camera, at);
+    if (kind === 'ring') this.nearStays.told(camera, at);
     else this.alertNear(id, camera, at, u.unusual);
-    const last = this.lastPush.get(camera) ?? 0;
-    if (kind === 'motion' && this.now() - last < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push motion ${id}: merged with the alert ${Math.round((this.now() - last) / 1000)} s ago`); return; }
-    this.lastPush.set(camera, this.now());
+    if (kind === 'ring') this.stays.told(camera, this.now());
+    else if (this.stays.same(this.now(), camera)) { this.log(`push motion ${id}: merged with an earlier alert`); return; }
     if (kind === 'motion' && person) this.pushPerson(id, camera, at, null);
     const title = kind === 'ring' ? (u.unusual ? 'Someone rang — unusual for this time' : 'Someone rang') : (u.unusual ? 'Unusual activity at the door' : 'Motion at the door');
     // A ring alert opens Live, already connecting, so you can answer with Talk.
