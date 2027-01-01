@@ -1,5 +1,4 @@
 // Real Ring doorbells through ring-client-api (unofficial; talks to Ring's own servers like the Ring app does).
-import { pickCard } from './one-card.ts';
 import { dirname, join } from 'node:path';
 import { RingApi, RingCamera, PushNotificationAction } from 'ring-client-api';
 import type { CameraEvent, CameraSource, EventKind } from './camera.ts';
@@ -206,7 +205,7 @@ export class RingCameraSource implements CameraSource {
     }
     return [...out.values()];
   }
-  async liveCall() { await pickCard(); return this.cam.startLiveCall() as any; }
+  liveCall() { return this.cam.startLiveCall() as any; }
   /** For the log: which Wi-Fi it was last on, and what Ring says about it. */
   async network(): Promise<string> {
     const h = await this.cam.getHealth() as { wifi_name?: string; latest_signal_strength?: number; updated_at?: string } | undefined;
