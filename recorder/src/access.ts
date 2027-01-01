@@ -21,7 +21,8 @@ export function opened(before: Map<string, AccessTime>, now: Map<string, AccessT
   return [...now].filter(([id, a]) => {
     const b = before.get(id);
     if (!a.on || !a.people.length || !a.days.length) return false;
-    return !b?.on || b.from !== a.from || b.to !== a.to || a.days.some((d) => !b.days.includes(d)) || a.people.some((p) => !b.people.includes(p));
+    const end = (t: AccessTime) => (t.to > t.from ? t.to : t.to + 1440);
+    return !b?.on || a.from < b.from || end(a) > end(b) || a.days.some((d) => !b.days.includes(d)) || a.people.some((p) => !b.people.includes(p));
   }).map(([, a]) => a);
 }
 /** The ids of everyone who may come in by face alone right now. */

@@ -20,7 +20,7 @@ export function saveResident(r: Resident, file = paths.residents) {
 
 /** Measured 2026-12-28 on this door's clips: other people reached 0.32, the resident mostly 0.46 to 0.69. */
 export const MATCH = 0.45;
-/** Without a phone to back it up. Jack lowered it from 0.5 on 2026-12-30: on 92 clips the closest wrong person held 0.36 over
+/** Without a phone to back it up. Lowered from 0.5 on 2026-12-30: on 92 clips the closest wrong person held 0.36 over
  * three pictures in 5 s, 0.39 in one. Few real strangers among them. */
 export const ALONE = 0.45;
 /** Never on one lucky frame: this many matching frames inside this long. */

@@ -12,6 +12,7 @@ import { serveTestPush } from './testpush.ts';
 import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
 import { listener } from './listen.ts';
+import { existsSync, readFileSync } from 'node:fs';
 import { nearDoor } from './near-door.ts';
 import { heedKeeper } from './keep-running.ts';
 import { fileLog, guardProcess, optional, rateLimited, setupOrExit, singleInstance, startWithRetry } from './ops.ts';
@@ -67,7 +68,8 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
   const watchMode = () => store.db.doc('status/mode').onSnapshot((d) => { const m = d.get('mode'); if (m && m !== mode) { mode = m; log(`mode: ${m}`); } },
     (e) => { log(`mode watch failed: ${e.message}; retrying in 1 min`); setTimeout(watchMode, 60_000); });
   watchMode();
-  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode, nearDoor,
+  const shut: Float32Array[] = existsSync(paths.shutViews) ? JSON.parse(readFileSync(paths.shutViews, 'utf8')).map((v: number[]) => Float32Array.from(v)) : [];
+  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode, nearDoor: (clip) => nearDoor(clip, shut),
     listen: listener(join(import.meta.dirname, '..', '.models'), log) });
   busy = () => rec.busy;
   // What the door watcher sees on the live video, long before the clip is there.

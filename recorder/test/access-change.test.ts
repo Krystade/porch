@@ -5,6 +5,8 @@ const a = (o: Partial<AccessTime> = {}): AccessTime => ({ on: true, days: [1], f
 const diff = (b: AccessTime | null, n: AccessTime) => opened(new Map(b ? [['x', b]] : []), new Map([['x', n]])).length;
 test('only a change that lets someone in counts', () => {
   expect([diff(null, a()), diff(a({ on: false }), a()), diff(a(), a({ days: [1, 2] })), diff(a(), a({ people: ['p', 'q'] })), diff(a(), a({ to: 1380 }))]).toEqual([1, 1, 1, 1, 1]);
+  expect([diff(a(), a({ from: 1000 })), diff(a({ from: 1320, to: 60 }), a({ from: 1320, to: 120 })), diff(a(), a({ to: 60 }))]).toEqual([1, 1, 1]);
+  expect([diff(a(), a({ to: 1200 })), diff(a(), a({ from: 1200 })), diff(a({ from: 1320, to: 120 }), a({ from: 1320, to: 60 }))]).toEqual([0, 0, 0]);
   expect([diff(a(), a()), diff(a(), a({ on: false })), diff(a({ days: [1, 2] }), a()), diff(a({ people: ['p', 'q'] }), a()), diff(null, a({ people: [] }))]).toEqual([0, 0, 0, 0, 0]);
 });
 test('reads like a person would say it', () => {

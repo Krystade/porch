@@ -89,7 +89,7 @@ describe('decide', () => {
 describe('the door unlock and Ring', () => {
   const up: Watchdog = { state: 'up', since: T - 86_400_000, notifiedAt: null };
   it('say what stopped and what to do, under their own tags', () => {
-    expect(decide(T + 11 * MIN, { at: T }, up, DOOR).alert).toEqual({ title: 'The door unlock stopped', body: 'Use your code. No sign of it since 2:39 AM; the recorder is still on.' });
+    expect(decide(T + 13 * MIN, { at: T }, up, DOOR).alert).toEqual({ title: 'The door unlock stopped', body: 'Use your code. No sign of it since 2:39 AM; the recorder is still on.' });
     const ring = ringWatch('Ring sign-in needed');
     expect(decide(T + 20 * MIN, { at: T }, up, ring).alert).toBeNull();
     expect(decide(T + 21 * MIN, { at: T }, up, ring).alert).toEqual({ title: "Porch can't reach Ring", body: 'No visits seen since 2:39 AM: Ring sign-in needed.' });

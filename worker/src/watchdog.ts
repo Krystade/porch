@@ -50,7 +50,8 @@ export interface Watch { tag: string; staleMs: number; down: (since: number, now
 export const RECORDER: Watch = { tag: 'porch-recorder', staleMs: STALE_MS, down: offlineAlert, up: onlineAlert };
 /** The program that looks for faces and works the lock, apart from the recorder. */
 export const DOOR: Watch = {
-  tag: 'porch-door', staleMs: STALE_MS,
+  // Later than the recorder's: with the PC off both stop, and the door may have written up to a minute earlier.
+  tag: 'porch-door', staleMs: STALE_MS + 2 * 60_000,
   down: (since, now) => ({ title: 'The door unlock stopped', body: `Use your code. No sign of it since ${pacificTime(since, now)}; the recorder is still on.` }),
   up: (downFor) => ({ title: 'The door unlock is back', body: `It was off for ${duration(downFor)}.` }),
 };

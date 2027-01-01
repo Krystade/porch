@@ -94,7 +94,7 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
       {!offline && rec.trouble && (
         <div className="banner" role="alert"><b>{rec.trouble}.</b> New visits won't show here until the home PC can read Ring again.</div>
       )}
-      {asked && sel === asked && list !== 'loading' && !events?.some((e) => e.id === asked) && (
+      {asked && sel === asked && list !== 'loading' && !ev.fromCache && !ev.error && !events?.some((e) => e.id === asked) && (
         <div className="offbar" data-testid="gone-bar"><span>That visit isn't here{events?.length ? '. Showing the latest one.' : '.'}</span></div>
       )}
       {!offline && !checking && !st.error && !rec.online && st.loaded && (status || !st.fromCache) && (

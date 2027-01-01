@@ -91,10 +91,10 @@ export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }
         {loadErr && <div className="note err" role="status">Couldn't load this phone's alert settings. <button className="inline-link" onClick={reload}>Retry</button></div>}
         <Switch label="Rings" sub="Someone pressed the doorbell" on={p.rings} disabled={off} onClick={() => toggle('rings')} />
         <MotionAlerts p={p} disabled={off} onChange={change} />
-        {p.motion && <Switch label="Only people" sub="Skip motion with nobody in it (Ring's labels, during its plan)" on={p.peopleOnly} disabled={off} onClick={() => toggle('peopleOnly')} />}
+        {p.motion && <Switch label="Only people" sub="Skip motion with nobody in it" on={p.peopleOnly} disabled={off} onClick={() => toggle('peopleOnly')} />}
         <Switch label="Packages" sub="Delivered, and still out there 2 h later" on={p.packages} disabled={off} onClick={() => toggle('packages')} />
         <Switch label="Daily summary" sub="Today at the door, at 9 PM" on={p.summary} disabled={off} onClick={() => toggle('summary')} />
-        <Switch label="Porch offline" sub="The home PC stopped checking in for 10 min, and when it's back" on={p.offlineAlerts} disabled={off} onClick={() => toggle('offlineAlerts')} />
+        <Switch label="Porch offline" sub="The home PC, the door unlock or Ring stopped for over 10 min, and when it's back" on={p.offlineAlerts} disabled={off} onClick={() => toggle('offlineAlerts')} />
         {err && <div className="note err" role="status">{err}</div>}
         <button className="row-btn tint" onClick={() => sendTest()} disabled={!on || test?.s === 'sending'} data-testid="test-alert">
           {test?.s === 'sending' ? 'Sending test alert…' : 'Send test alert'}

@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process';
 import type { Frame } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
+import { opened, parcel, steady } from './parcel.ts';
 import type { Device } from './store.ts';
 
 const N = 160, FPS = 4, SECONDS = 90;
@@ -20,7 +21,8 @@ export const lineOf = (d: Pick<Device, 'nearLine'>) => typeof d.nearLine === 'nu
 /** A parcel, in cells of the 160 x 160 picture. */
 export const LEFT_CELLS = 25;
 
-export interface NearDoor { reach: number; left: number }
+/** opened: null when there's nothing to compare the door with. */
+export interface NearDoor { reach: number; left: number; opened?: boolean | null; parcel?: 'left' | 'taken' | null }
 
 /** How each cell of `box` changed from a to b, less the change most cells share (a light coming on, the camera adjusting). */
 function change(a: Uint8Array, b: Uint8Array, [x0, x1, y0, y1]: Box): number[] {
@@ -29,8 +31,6 @@ function change(a: Uint8Array, b: Uint8Array, [x0, x1, y0, y1]: Box): number[] {
   const mid = Int16Array.from(d).sort()[d.length >> 1];
   return d.map((v) => Math.abs(v - mid));
 }
-/** The middle value of three pictures, cell by cell: drops one picture's noise. */
-const steady = (f: Uint8Array[]) => f[0].map((v, i) => [v, f[1][i], f[2][i]].sort((p, q) => p - q)[1]);
 
 function biggestPatch(on: boolean[], width: number): number {
   const seen = new Uint8Array(on.length);
@@ -79,15 +79,16 @@ export function reach(a: Uint8Array, b: Uint8Array): number {
   return far;
 }
 
-export function judge(pictures: Uint8Array[]): NearDoor {
+export function judge(pictures: Uint8Array[], shut: Float32Array[] = []): NearDoor {
   if (pictures.length < 4) throw new Error('clip too short to tell');
   // The second furthest: one odd picture doesn't count.
   const all = pictures.slice(2).map((p, i) => reach(pictures[i], p)).sort((p, q) => q - p);
   const mat = change(steady(pictures.slice(0, 3)), steady(pictures.slice(-3)), MAT);
-  return { reach: all[1], left: biggestPatch(mat.map((v) => v > 30), MAT[1] - MAT[0]) };
+  const door = shut.length ? opened(pictures, shut) : null;
+  return { reach: all[1], left: biggestPatch(mat.map((v) => v > 30), MAT[1] - MAT[0]), opened: door, parcel: door === false ? parcel(pictures) : null };
 }
 
-export function nearDoor(clip: string): Promise<NearDoor> {
+export function nearDoor(clip: string, shut: Float32Array[] = []): Promise<NearDoor> {
   return new Promise((resolve, reject) => {
     const p = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', '-i', clip, '-an', '-t', String(SECONDS), '-vf', `fps=${FPS},scale=${N}:${N},format=gray`,
       '-f', 'rawvideo', '-'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -96,7 +97,7 @@ export function nearDoor(clip: string): Promise<NearDoor> {
     p.once('error', reject);
     p.once('close', () => {
       const all = Buffer.concat(got), size = N * N;
-      try { resolve(judge(Array.from({ length: Math.floor(all.length / size) }, (_, i) => all.subarray(i * size, (i + 1) * size)))); }
+      try { resolve(judge(Array.from({ length: Math.floor(all.length / size) }, (_, i) => all.subarray(i * size, (i + 1) * size)), shut)); }
       catch (e) { reject(e); }
     });
   });

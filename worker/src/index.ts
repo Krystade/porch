@@ -36,7 +36,7 @@ async function run(env: Env, now: number) {
   // One failing must not keep the other from being checked.
   const rest = await Promise.allSettled([
     tick(deps('status/watchdogDoor', async () => at((await db.get('status/door'))?.at)), DOOR),
-    tick(deps('status/watchdogRing', async () => at(rec?.lastRingPollAt)), ringWatch(typeof rec?.lastError === 'string' ? rec.lastError : null)),
+    tick(deps('status/watchdogRing', async () => at(rec?.lastRingPollAt ?? rec?.startedAt)), ringWatch(typeof rec?.lastError === 'string' ? rec.lastError : null)),
   ]);
   for (const x of rest) if (x.status === 'rejected') throw x.reason;
 }

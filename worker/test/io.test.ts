@@ -96,6 +96,41 @@ describe('service-account token', () => {
   });
 });
 
+describe('one run', () => {
+  const NOW = Date.UTC(2027, 0, 1, 12), MIN = 60_000;
+  /** Runs the cron job against these documents; returns the alerts' topics. */
+  const run = async (docs: Record<string, Record<string, unknown>>) => {
+    const rsa = (await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+    const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...new Uint8Array((await crypto.subtle.exportKey('pkcs8', rsa.privateKey)) as ArrayBuffer)))}\n-----END PRIVATE KEY-----`;
+    const ua = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+    const keys = { p256dh: { stringValue: b64u(new Uint8Array((await crypto.subtle.exportKey('raw', ua.publicKey)) as ArrayBuffer)) }, auth: { stringValue: b64u(new Uint8Array(16)) } };
+    const sent: string[] = [];
+    net.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('oauth2')) return Response.json({ access_token: 't' });
+      if (url.startsWith('https://push.test')) { sent.push((init!.headers as Record<string, string>).topic); return new Response(null, { status: 201 }); }
+      if (url.endsWith(':runQuery')) return Response.json([{ document: { name: 'd', fields: { offlineAlerts: { booleanValue: true }, subscription: { mapValue: { fields: { endpoint: { stringValue: 'https://push.test/a' }, keys: { mapValue: { fields: keys } } } } } } } }]);
+      const path = url.split('/documents/')[1];
+      if (init?.method === 'PATCH') return Response.json({});
+      return docs[path] ? Response.json({ fields: Object.fromEntries(Object.entries(docs[path]).map(([k, v]) => [k, typed(v)])) }) : new Response(null, { status: 404 });
+    };
+    await worker.scheduled({ scheduledTime: NOW } as ScheduledController, { FIREBASE_PROJECT: 'p', APP_URL: 'u', SERVICE_ACCOUNT: JSON.stringify({ client_email: 'a@b', private_key: pem }), VAPID_PUBLIC: pub, VAPID_PRIVATE: jwk.d!, VAPID_SUBJECT: 'https://x.test' } as never);
+    return sent;
+  };
+  const up = { state: 'up', since: NOW - 600 * MIN, notifiedAt: null };
+  const home = (rec: object = {}, door: object = {}) => ({ 'status/watchdog': up, 'status/recorder': { at: NOW - MIN, startedAt: NOW - 600 * MIN, lastRingPollAt: NOW - MIN, ...rec }, 'status/door': { at: NOW - MIN, ...door } });
+  it('says nothing while all is well', async () => expect(await run(home())).toEqual([]));
+  it('tells about the door program alone', async () => expect(await run(home({}, { at: NOW - 13 * MIN }))).toEqual(['porch-door']));
+  it('tells about Ring, also when it was never read since the start', async () => {
+    expect(await run(home({ lastRingPollAt: NOW - 21 * MIN }))).toEqual(['porch-ring']);
+    expect(await run(home({ lastRingPollAt: null }))).toEqual(['porch-ring']);
+  });
+  it('a PC that is off is one alert, also when the door went quiet a minute before', async () => {
+    expect(await run(home({ at: NOW - 9.5 * MIN }, { at: NOW - 10.5 * MIN }))).toEqual([]);
+    expect(await run(home({ at: NOW - 30 * MIN, lastRingPollAt: NOW - 30 * MIN }, { at: NOW - 30 * MIN }))).toEqual(['porch-recorder']);
+  });
+});
+
 describe('sendOne', () => {
   it('posts an aes128gcm body with the VAPID header and returns the push service status', async () => {
     const ua = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;

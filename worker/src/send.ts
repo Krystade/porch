@@ -35,8 +35,8 @@ export async function sendOne(d: Device, payload: PushBody, authorization: strin
       new TextEncoder().encode(JSON.stringify(payload)), { pad: false });
     const r = await net.fetch(d.endpoint, {
       method: 'POST',
-      // Six hours to reach a phone that's off; `topic` lets "back online" replace an undelivered "offline".
-      headers: { authorization, ttl: '21600', urgency: 'high', topic: 'porch-recorder', 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream' },
+      // Six hours to reach a phone that's off; `topic` lets "back online" replace an undelivered "offline", and nothing else.
+      headers: { authorization, ttl: '21600', urgency: 'high', topic: payload.tag, 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream' },
       body,
     });
     await r.body?.cancel();

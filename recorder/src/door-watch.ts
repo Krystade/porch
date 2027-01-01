@@ -88,7 +88,7 @@ const isLocked = async () => {
 /** What the app shows, in status/door. Written one at a time, so an older picture never lands on a newer one. */
 const shown: { locked: boolean | null; lockedAt: number; /** Requests from the app get here. */ hears: boolean; /** The doorbell's last video call showed a picture. */ video: boolean; last?: { who: string; at: number }; answer?: { id: string; result: DoorAnswer } } = { locked: null, lockedAt: 0, hears: true, video: true };
 /** What is going on at the door right now, for whoever is standing there with the app open. */
-const doing = () => (after ? (!after.opened && !after.done ? 'unlocking' : null) : looking && want.unlock ? 'looking' : null);
+const doing = () => (after ? (!after.opened && !after.done ? 'unlocking' : null) : looking && want.unlock && (doorSwitch().on || timed()) ? 'looking' : null);
 let writing: Promise<unknown> = Promise.resolve();
 function publish() {
   if (once || !doorSwitch().lockId) return writing;

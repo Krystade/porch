@@ -232,12 +232,17 @@ export class Recorder {
     setTimeout(attempt, Math.max(0, at + delays[0] - this.now())).unref?.();
   }
 
-  /** "Package delivered", then "still at the door" after `packageCheckMs` unless a person was at the door since. */
+  /** Per camera, the visit whose parcel nobody has come for yet. */
+  private outThere = new Map<string, string>();
+  /** "Package delivered", then "still at the door" after `packageCheckMs` unless the door opened or a person was there since. */
   private packageArrived(cam: CameraSource, id: string, at: number, description: string | null) {
     const url = `${this.o.appUrl ?? ''}?e=${id}`;
     this.pusher.notify({ kind: 'package', title: 'Package delivered', body: description ?? `At ${cam.name}, ${clockOf(at)}`, url, tag: `pkg-${id}` })
       .catch((e) => this.log(`package push failed: ${e.message}`));
+    this.outThere.set(cam.id, id);
     setTimeout(async () => {
+      if (this.outThere.get(cam.id) !== id) return;
+      this.outThere.delete(cam.id);
       const since = await this.store.eventsBetween(at + 60_000, this.now()).catch(() => null);
       if (!since || since.some((e) => e.cameraId === cam.id && (e.tags ?? []).includes('person'))) return;
       await this.pusher.notify({ kind: 'package', title: 'Package still at the door?', body: `Delivered ${clockOf(at)} and nobody's been to the door since.`, url, tag: `pkg-${id}` })
@@ -317,13 +322,33 @@ export class Recorder {
     this.live = [...this.live.filter((x) => l.seen - x.seen < 60_000), l];
     this.visitAt(l.seen)?.saw(l.reach);
   }
-  private async judgeNear(id: string, clip: string) {
+  private async judgeNear(cam: CameraSource, id: string, at: number, clip: string) {
     if (!this.o.nearDoor) return;
     try {
       const n = await this.o.nearDoor(clip);
       this.log(`near the door ${id}: reach ${n.reach.toFixed(2)}${n.left ? `, left behind ${n.left}` : ''}${this.near.get(id)?.reach ? `; live said ${this.near.get(id)!.reach.toFixed(2)}` : ''}`);
       this.near.get(id)?.end(n);
+      if (n.opened || n.parcel === 'taken') this.outThere.delete(cam.id);
+      // Without Ring's plan nothing else says it was a person: someone standing up and moving is one.
+      if (n.reach > 0 && cam.cloudRecording?.() === false) {
+        const ev = await this.store.getEvent(id);
+        if (ev && !(ev.tags ?? []).includes('person')) { await this.store.addTags(id, ['person']); if (ev.kind === 'motion') this.pushPerson(id, cam.name, at, null); }
+      }
+      if (n.parcel) { this.log(`parcel ${n.parcel} ${id}`); await this.parcel(cam, id, at, n.parcel); }
     } catch (err) { this.log(`near the door ${id}: can't tell: ${(err as Error).message}`); this.near.get(id)?.end(null); }
+  }
+  /** Seen on the floor by the mat. Ring's own label for the same visit then adds nothing. */
+  private async parcel(cam: CameraSource, id: string, at: number, what: 'left' | 'taken') {
+    try {
+      if (what === 'taken') {
+        await this.pusher.notify({ kind: 'package', title: 'Package picked up', body: `${cam.name} · ${timeLabel(at)} · the door stayed shut`, url: `${this.o.appUrl ?? ''}?e=${id}`, tag: `pkg-${id}` });
+        return;
+      }
+      const ev = await this.store.getEvent(id);
+      if ((ev?.tags ?? []).includes('package')) return;
+      await this.store.addTags(id, ['package']);
+      this.packageArrived(cam, id, at, ev?.description ?? null);
+    } catch (err) { this.log(`parcel alert for ${id} failed: ${(err as Error).message}`); }
   }
   /** Each phone has its own line, so phones are alerted line by line, each as soon as it's crossed. */
   private async eachLine(audience: 'near' | 'nearPerson', id: string, send: (only: (d: Device) => boolean, line: number) => Promise<unknown>) {
@@ -480,7 +505,7 @@ export class Recorder {
   private async saveClip(cam: CameraSource, id: string, kind: () => EventKind, raw: string, dir: string,
     o: { durationS: number; source: 'ring' | 'porch'; snapshot: string | null; bytes: number; at: number; live: boolean }) {
     const clip = join(dir, 'clip.mp4'), frame = join(dir, 'frame.jpg');
-    await Promise.all([faststart(raw, clip), o.live ? this.judgeNear(id, raw) : null]);
+    await Promise.all([faststart(raw, clip), o.live ? this.judgeNear(cam, id, o.at, raw) : null]);
     const patch: Record<string, unknown> = { status: 'ready', durationS: o.durationS, endedAt: this.now(), source: o.source };
     patch.clip = await this.store.upload(`events/${id}/clip.mp4`, clip, 'video/mp4');
     let bytes = o.bytes + statSync(clip).size;

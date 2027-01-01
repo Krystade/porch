@@ -237,11 +237,45 @@ describe('packages and summary', () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(got).toEqual(['https://push/pk Package delivered', 'https://push/pk Package still at the door?']);
   });
+  const parcels = async (judged: object[], tags: string[] = [], device = {}, cam = {}) => {
+    await store.db.doc('members/u1/devices/p').set({ subscription: { endpoint: 'https://push/pk', keys: { p256dh: 'x', auth: 'y' } }, rings: false, motion: false, packages: true, ...device });
+    const got: string[] = [];
+    const rec = new Recorder(store, new Pusher(store, async (_s, body) => { got.push(JSON.parse(body).title); return { statusCode: 201 }; }, () => {}),
+      { tmpDir: join(tmpdir(), 'porch-test'), log: () => {}, packageCheckMs: 400, nearDoor: async () => judged.shift() as any });
+    const at = Date.now() - 120_000, n = judged.length;
+    await store.createEvent('pl1', { kind: 'motion', at, camera: 'Front Door', cameraId: 'c1', status: 'ready', tags });
+    for (let i = 0; i < n; i++) await (rec as any).judgeNear({ id: 'c1', name: 'Front Door', ...cam }, 'pl1', at, 'x.mp4');
+    await new Promise((r) => setTimeout(r, 800));
+    return { got, tags: (await store.getEvent('pl1'))!.tags };
+  };
+  it('a parcel seen on the floor alerts and is labelled, without waiting for Ring', async () => {
+    expect(await parcels([{ reach: 1, left: 90, opened: false, parcel: 'left' }])).toEqual({ got: ['Package delivered', 'Package still at the door?'], tags: ['package'] });
+  });
+  it('once the door opened, nobody is asked whether it is still there', async () => {
+    expect((await parcels([{ reach: 1, left: 90, opened: false, parcel: 'left' }, { reach: 1, left: 0, opened: true, parcel: null }])).got).toEqual(['Package delivered']);
+  });
+  it('a parcel Ring already told about is not announced twice', async () => {
+    expect((await parcels([{ reach: 1, left: 90, opened: false, parcel: 'left' }], ['package'])).got).toEqual([]);
+  });
+  it('says so when one is taken while the door stayed shut', async () => {
+    expect((await parcels([{ reach: 1, left: 90, opened: false, parcel: 'left' }, { reach: 1, left: 90, opened: false, parcel: 'taken' }])).got).toEqual(['Package delivered', 'Package picked up']);
+  });
+  it('without the plan, "Only people" phones hear of whoever walks by the camera, and not of an empty porch', async () => {
+    const only = { packages: false, motion: true, peopleOnly: true }, over = { cloudRecording: () => false };
+    expect(await parcels([{ reach: 0.7, left: 0 }], [], only, over)).toEqual({ got: ['Person at the door'], tags: ['person'] });
+  });
+  it('without the plan, a clip nobody walks through stays quiet', async () => {
+    expect(await parcels([{ reach: 0, left: 0 }], [], { packages: false, motion: true, peopleOnly: true }, { cloudRecording: () => false })).toEqual({ got: [], tags: [] });
+  });
+  it('with the plan, Ring says who is a person', async () => {
+    expect(await parcels([{ reach: 0.7, left: 0 }], [], { packages: false, motion: true, peopleOnly: true }, { cloudRecording: () => true })).toEqual({ got: [], tags: [] });
+  });
   it('summary text', async () => {
     const { summaryText } = await import('../src/summary.ts');
     const e = (kind: 'ring' | 'motion', tags: string[] = [], names: string[] = []) => ({ kind, at: 0, camera: '', cameraId: '', status: 'ready' as const, tags, names });
     expect(summaryText([])).toBeNull();
     expect(summaryText([e('ring'), e('ring', ['package']), e('motion', [], ['Sam'])])).toBe('2 rings · 1 motion · 1 package — Sam');
+    expect(summaryText([{ ...e('motion', [], ['Sam']), people: ['p1', 'p2', 'p9'] }], new Map([['p1', 'Sam'], ['p2', 'Alex']]))).toBe('1 motion — Sam, Alex');
   });
 });
 

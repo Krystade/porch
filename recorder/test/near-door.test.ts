@@ -34,7 +34,7 @@ describe('how close someone came', () => {
     expect(r.left).toBeGreaterThanOrEqual(LEFT_CELLS);
     expect(r.reach).toBeLessThan(NEAR_LINE);
   });
-  it('a light coming on is nobody', () => { expect(judge([...empty(4, 80), ...empty(4, 170)])).toEqual({ reach: 0, left: 0 }); });
+  it('a light coming on is nobody', () => { expect(judge([...empty(4, 80), ...empty(4, 170)])).toMatchObject({ reach: 0, left: 0 }); });
   it('reads a real video file, and says so when it cannot', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'porch-near-')), still = join(dir, 'still.mp4');
     try {
