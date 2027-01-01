@@ -167,7 +167,8 @@ export class RingCameraSource implements CameraSource {
   cloudRecording() { return this.plan; }
   async refreshPlan() {
     if (!this.rest) return;
-    const h = await this.history(Date.now(), 10).catch(() => null);
+    // Deep enough to get past our own live calls: the door watcher makes one for every arrival.
+    const h = await this.history(Date.now(), 100).catch(() => null);
     const last = (h?.items ?? []).find((e) => e.event_type !== 'on_demand');
     if (last) this.plan = !!last.had_subscription;
   }
