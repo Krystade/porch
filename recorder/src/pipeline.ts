@@ -12,6 +12,7 @@ import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 import { retry } from './ops.ts';
 import { Stays } from './stay.ts';
+import { HOLD_MS, NOBODY, type Who, quietList, verdict } from './quiet.ts';
 
 export type Mode = 'home' | 'away' | 'disarmed';
 export interface RecorderOptions {
@@ -21,6 +22,8 @@ export interface RecorderOptions {
   nearDoor?: (clip: string) => Promise<NearDoor>;
   /** Those phones are alerted anyway after this long without an answer (ms). */
   nearWaitMs?: number;
+  /** How long an alert may wait to find out who it is. */
+  holdMs?: number;
   /** Household mode (Ring's Modes): home = motion saved but silent; away = every alert; disarmed = motion ignored. */
   mode?: () => Mode;
   mergeAlertsMs?: number;
@@ -61,9 +64,11 @@ export function savedAs(h: EventDoc, e: { kind: EventKind; at: number; ringId?: 
 }
 
 /** What the live video showed: how close someone was, and when. */
-export interface LiveNear { reach: number; seen: number }
+export interface LiveNear { reach: number; seen: number; who?: Who; /** Someone's phone just came home: the door may be about to unlock. */ arriving?: boolean }
 class NearVisit {
   reach = 0;
+  private who: Who = NOBODY; private arriving = false; private unlocked = false;
+  private asking = new Set<() => void>();
   private over = false; private all = false;
   private waiting: { line: number; tell: (near: boolean) => void }[] = [];
   constructor(readonly at: number) {}
@@ -72,12 +77,34 @@ class NearVisit {
     if (this.all || this.reach >= line) return Promise.resolve(true);
     return this.over ? Promise.resolve(false) : new Promise((tell) => this.waiting.push({ line, tell }));
   }
-  saw(reach: number) { this.reach = Math.max(this.reach, reach); this.tell(); }
+  saw(l: LiveNear) {
+    if (l.who) this.who = { ids: [...new Set([...this.who.ids, ...l.who.ids])], opened: this.who.opened || l.who.opened };
+    this.arriving ||= !!l.arriving;
+    this.reach = Math.max(this.reach, l.reach); this.tell();
+  }
+  unlock() { this.unlocked = true; this.tell(); }
+  /** Whether someone near the door is worth an alert on a phone that is quiet for these people. An answer that may still
+   * come is waited for HOLD_MS at most; someone else turning up later in the visit does alert. */
+  worth(quietFor: string[], holdMs: number): Promise<boolean> {
+    return new Promise((yes) => {
+      let held = false;
+      const look = () => {
+        const v = this.unlocked ? 'no' : this.arriving && !quietFor.length ? 'wait' : verdict(quietFor, this.who);
+        if (v === 'quiet' && !this.over) return;
+        if (v === 'wait' && !held && !this.over) return;
+        this.asking.delete(look); clearTimeout(t); yes(v === 'alert' || v === 'wait');
+      };
+      const t = setTimeout(() => { held = true; look(); }, holdMs);
+      t.unref?.();
+      this.asking.add(look); look();
+    });
+  }
   /** Null: nothing could tell. */
   end(n: NearDoor | null) {
     if (this.over) return;
     this.over = true;
     if (!n || n.left >= LEFT_CELLS) this.all = true; else this.reach = Math.max(this.reach, n.reach);
+    if (n?.opened) this.who = { ...this.who, opened: true };
     this.tell();
   }
   private tell() {
@@ -86,6 +113,7 @@ class NearVisit {
       if (near || this.over) w.tell(near);
       return !near && !this.over;
     });
+    for (const look of [...this.asking]) look();
   }
 }
 
@@ -314,7 +342,8 @@ export class Recorder {
     setTimeout(() => v.end(null), this.o.nearWaitMs ?? 180_000).unref?.();
     this.near.set(id, v);
     // The door watcher can hear of a visit first.
-    for (const l of this.live) if (this.visitAt(l.seen) === v) v.saw(l.reach);
+    for (const l of this.live) if (this.visitAt(l.seen) === v) v.saw(l);
+    if (this.unlockNear(at)) v.unlock();
   }
   private visitAt(seen: number) {
     let best: NearVisit | null = null;
@@ -324,8 +353,12 @@ export class Recorder {
   /** The door watcher's live video shows someone this close, now. */
   sawNear(l: LiveNear) {
     this.live = [...this.live.filter((x) => l.seen - x.seen < 60_000), l];
-    this.visitAt(l.seen)?.saw(l.reach);
+    this.visitAt(l.seen)?.saw(l);
   }
+  /** The door was unlocked from Porch, by face or with the button: that alert is the only one this arrival needs. */
+  private unlockedAt = 0;
+  unlocked(at: number) { this.unlockedAt = at; for (const v of this.near.values()) if (this.unlockNear(v.at)) v.unlock(); }
+  private unlockNear(at: number) { return this.unlockedAt > at - 60_000 && this.unlockedAt - at < 3 * 60_000; }
   private async judgeNear(cam: CameraSource, id: string, at: number, clip: string) {
     if (!this.o.nearDoor) return;
     try {
@@ -356,18 +389,24 @@ export class Recorder {
       await this.packageArrived(cam, id, at, ev?.description ?? null);
     } catch (err) { this.log(`parcel alert for ${id} failed: ${(err as Error).message}`); }
   }
-  /** Each phone has its own line, so phones are alerted line by line, each as soon as it's crossed. */
-  private async eachLine(audience: 'near' | 'nearPerson', id: string, send: (only: (d: Device) => boolean, line: number) => Promise<unknown>) {
-    const lines = new Set((await this.store.devices()).filter((d) => wants(d, audience)).map(lineOf));
-    await Promise.all([...lines].map(async (line) => { if (await (this.near.get(id)?.crossed(line) ?? true)) await send((d) => lineOf(d) === line, line); }));
+  /** Each phone has its own line and people it is quiet for, so phones that agree on both are alerted together, each as
+   * soon as the line is crossed by someone else. */
+  private async eachLine(audience: 'near' | 'nearPerson', id: string, send: (only: (d: Device) => boolean, group: string) => Promise<unknown>) {
+    const keyOf = (d: Device) => `${lineOf(d)} ${quietList(d).join()}`, v = this.near.get(id);
+    const groups = new Map((await this.store.devices()).filter((d) => wants(d, audience)).map((d) => [keyOf(d), { line: lineOf(d), quiet: quietList(d) }]));
+    await Promise.all([...groups].map(async ([key, g]) => {
+      if (!await (v?.crossed(g.line) ?? true)) return;
+      if (await (v?.worth(g.quiet, this.o.holdMs ?? HOLD_MS) ?? true)) await send((d) => keyOf(d) === key, key);
+      else this.log(`near ${id}: no alert, ${this.unlockNear(v!.at) ? 'the door unlocked for them' : 'only people this phone is quiet for'}`);
+    }));
   }
   /** The motion alert for "Near the door" phones. They hear nothing of passers-by, so only a ring or an alert they
    * did get within 2 min counts as the same visit. */
   private nearStays: Stays;
   private alertNear(id: string, camera: string, at: number, unusual: boolean) {
-    this.eachLine('near', id, async (only, line) => {
+    this.eachLine('near', id, async (only, group) => {
       if (this.rung.has(id)) return;
-      if (this.nearStays.same(at, `${camera} ${line}`, camera)) { this.log(`push near ${id}: merged with an earlier alert`); return; }
+      if (this.nearStays.same(at, `${camera} ${group}`, camera)) { this.log(`push near ${id}: merged with an earlier alert`); return; }
       const n = await this.pusher.notify({ kind: 'motion', title: unusual ? 'Unusual activity at the door' : 'Someone at the door', body: `${camera} · ${timeLabel(at)}${unusual ? ' · rare at this hour' : ''}`, tag: id,
         url: `${this.o.appUrl ?? '/porch/'}?e=${id}` }, 'near', () => this.rung.has(id), only);
       if (n) this.log(`push near ${id}: ${n} device(s), ${Math.round((this.now() - at) / 1000)} s after it started`);
@@ -403,6 +442,7 @@ export class Recorder {
     if (kind === 'motion' && (this.o.mode?.() ?? 'away') === 'home') { this.log(`push motion ${id}: quiet (mode: home${odd})`); return; }
     if (kind === 'ring') this.nearStays.told(camera, at);
     else this.alertNear(id, camera, at, u.unusual);
+    if (kind === 'motion' && this.unlockNear(at)) { this.log(`push motion ${id}: quiet, the door unlocked for them`); return; }
     if (kind === 'ring') this.stays.told(camera, this.now());
     else if (this.stays.same(this.now(), camera)) { this.log(`push motion ${id}: merged with an earlier alert`); return; }
     if (kind === 'motion' && person) this.pushPerson(id, camera, at, null);
@@ -415,7 +455,7 @@ export class Recorder {
   }
 
   private pushPerson(id: string, camera: string, at: number, text: string | null) {
-    if (this.personPushed.has(id) || (this.o.mode?.() ?? 'away') !== 'away') return;
+    if (this.personPushed.has(id) || this.unlockNear(at) || (this.o.mode?.() ?? 'away') !== 'away') return;
     this.personPushed.add(id);
     const p = { kind: 'person' as const, title: 'Person at the door', body: text ?? `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` };
     const failed = (err: Error) => this.log(`person push failed: ${err.message}`);

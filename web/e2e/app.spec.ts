@@ -540,6 +540,15 @@ test('home-screen app: one tap turns on ring alerts and sends a first test alert
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
   await page.getByRole('button', { name: 'Reset' }).click();
   await expect.poll(saved).toEqual([true, true, 0.85]);
+  // Quiet for people picked by name.
+  const quiet = async () => { const f = (await (await request.get(`${FS}/members/${by}/devices`, { headers: OWNER })).json()).documents?.[0]?.fields; return f?.quietFor?.arrayValue?.values?.length ?? 0; };
+  const who = page.getByRole('group', { name: 'Stay quiet for' }).getByRole('checkbox').first();
+  await who.click();
+  await expect.poll(quiet).toBe(1);
+  await expect(who).toBeChecked();
+  if (process.env.SHOT2) { await who.scrollIntoViewIfNeeded(); await page.screenshot({ path: process.env.SHOT2 }); }
+  await who.click();
+  await expect.poll(quiet).toBe(0);
   await page.getByRole('radio', { name: 'Anything' }).click();
   await expect.poll(saved).toEqual([true, false, 0.85]);
   await expect(line).toHaveCount(0);

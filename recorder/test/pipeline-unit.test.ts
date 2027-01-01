@@ -132,6 +132,51 @@ describe('"Only near the door" phones', () => {
     await rec.idle(); await settle();
     expect(sent).toEqual([]);   // the same visit
   });
+  describe('quiet for some people', () => {
+    const at = Date.now();
+    const run = async (...live: object[]) => {
+      verdict = true;
+      const s = setup({ clipSeconds: 1, holdMs: 150, nearDoor: () => new Promise((r) => setTimeout(() => r({ reach: 1, left: 0 }), 600)) });
+      s.device('jo', { rings: true, motion: true, nearOnly: true, quietFor: ['jo'] }); s.device('other', { rings: true, motion: true, nearOnly: true });
+      await s.rec.handle(cam(), { kind: 'motion', at });
+      for (const l of live) s.rec.sawNear({ reach: 1, seen: at + 1000, ...l });
+      await settle(); const first = got(s.sent).map((x) => x.split(':')[0]);
+      return { s, first, end: async () => { await s.rec.idle(); await settle(); return got(s.sent).map((x) => x.split(':')[0]); } };
+    };
+    it('no alert for them; phones without a list hear at once', async () => {
+      const r = await run({ who: { ids: ['jo'], opened: false } });
+      expect([r.first, await r.end()]).toEqual([['other'], ['other']]);
+    });
+    it('a stranger alerts after a short wait', async () => {
+      const r = await run({});
+      expect(r.first).toEqual(['other']);
+      await new Promise((f) => setTimeout(f, 200));
+      expect(got(r.s.sent).length).toBe(2);
+      await r.end();
+    });
+    it('someone else with them alerts, also when seen later', async () => {
+      const r = await run({ who: { ids: ['jo'], opened: false } });
+      await new Promise((f) => setTimeout(f, 200));
+      r.s.rec.sawNear({ reach: 1, seen: at + 2000, who: { ids: ['ann'], opened: false } });
+      await settle();
+      expect(got(r.s.sent).length).toBe(2);
+      await r.end();
+    });
+    it('the door opening from inside is quiet', async () => {
+      const r = await run({ who: { ids: [], opened: true } });
+      expect(await r.end()).toEqual(['other']);
+    });
+    it('an unlock is the only alert: one that may be coming is waited for', async () => {
+      const r = await run({ arriving: true });
+      expect(r.first).toEqual([]);
+      r.s.rec.unlocked(Date.now());
+      expect(await r.end()).toEqual([]);
+      const late = await run({ arriving: true });
+      await new Promise((f) => setTimeout(f, 200));
+      expect(got(late.s.sent).length).toBe(2);   // no unlock after all
+      await late.end();
+    });
+  });
   it('someone who stays is one alert, for 5 min', async () => {
     verdict = true;
     let t = Date.now() - 600_000; const from = t, at: number[] = [];

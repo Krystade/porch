@@ -35,7 +35,7 @@ export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }
   useEffect(() => { if (alerts?.state === 'unknown') setLoadErr(true); }, [alerts?.state]);
   useEffect(() => { countPhones(uid).then(setPhones).catch(() => setPhones(null)); }, [uid, alerts?.state, alerts?.deviceId]);
 
-  const toggle = (k: Exclude<keyof Prefs, 'nearLine'>) => change({ [k]: !p[k] });
+  const toggle = (k: Exclude<keyof Prefs, 'nearLine' | 'quietFor'>) => change({ [k]: !p[k] });
   async function change(to: Partial<Prefs>) {
     if (!prefs || busy) return;
     const next = { ...prefs, ...to };

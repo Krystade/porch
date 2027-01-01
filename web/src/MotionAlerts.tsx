@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { LINE_MAX, LINE_MIN, NEAR_LINE, type Prefs } from './push';
 import { useLatestPicture } from './Live';
-import { useFileUrl } from './data';
+import { useFileUrl, usePeople } from './data';
 
 const CHOICES = [
   { k: 'off', label: 'Off', sub: 'No motion alerts', to: { motion: false } },
@@ -27,7 +27,25 @@ export function MotionAlerts({ p, disabled, onChange }: { p: Prefs; disabled: bo
       </button>
     )}
     {now === 'near' && open && <LinePicker line={line} disabled={disabled} onPick={(nearLine) => onChange({ nearLine })} />}
+    {now === 'near' && <QuietFor ids={p.quietFor ?? []} disabled={disabled} onPick={(quietFor) => onChange({ quietFor })} />}
   </>);
+}
+/** People this phone hears nothing about, with the names and colors from People at the door. */
+function QuietFor({ ids, disabled, onPick }: { ids: string[]; disabled: boolean; onPick: (ids: string[]) => void }) {
+  const { people: all, colors } = usePeople();
+  const people = all.filter((p) => p.name).sort((a, b) => a.name!.localeCompare(b.name!));
+  if (!people.length) return null;
+  const mine = ids.filter((id) => people.some((p) => p.id === id));
+  return (
+    <div className={`motion ${disabled ? 'dim' : ''}`} role="group" aria-label="Stay quiet for">
+      <span className="k">Stay quiet for</span><span className="ks">{mine.length ? 'Also when the door is opened. Anyone else still alerts.' : 'Tap who you never want alerts about'}</span>
+      <div className="quiet">
+        {people.map((p) => { const on = mine.includes(p.id); return (
+          <button key={p.id} role="checkbox" aria-checked={on} disabled={disabled} className={on ? 'on' : ''} style={{ '--who': colors.get(p.id) } as CSSProperties}
+            onClick={() => onPick(on ? mine.filter((x) => x !== p.id) : [...mine, p.id])}><i />{p.name}</button>); })}
+      </div>
+    </div>
+  );
 }
 const nameOf = (line: number) => Math.abs(line - NEAR_LINE) < 0.005 ? 'Standard' : line > NEAR_LINE ? 'Closer' : 'Farther';
 const fit = (v: number) => Math.round(Math.min(LINE_MAX, Math.max(LINE_MIN, v)) * 100) / 100;

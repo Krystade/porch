@@ -93,6 +93,15 @@ export function sift(pics: Pic[], people: Person[]): Sifted {
   out.unsure = out.unsure.filter((g) => g.pics.length >= 2 || (g.pics[0].w >= CLEAR_W && g.pics[0].score >= 0.8)).sort((a, b) => size(b) - size(a)).slice(0, MAX_UNSURE);
   return out;
 }
+/** A harder picture this much like anyone else's could let that person pass for them. */
+const LIKE_OTHER = 0.4;
+/** The learned pictures of `p` that look like nobody else with a name. Judged again each time, so a new picture of either
+ * counts at once. Measured 2027-01-01: leaves out 3 of one resident's 28, and the closest other person went from 0.446
+ * to 0.397 with none of their own matches lost. */
+export function ownLooks(p: Person, people: Person[]): Visit[] {
+  const others = known(people).filter((o) => o !== p && o.name && o.name !== p.name).flatMap((o) => [...o.visits, ...o.looks ?? []]);
+  return (p.looks ?? []).filter((l) => !others.some((o) => cosine(l.mean, o.mean) >= LIKE_OTHER));
+}
 /** The best match among several pictures of one person. */
 export const likeness = (v: ArrayLike<number>, faces: ArrayLike<number>[]) => faces.reduce((m, f) => Math.max(m, cosine(v, f)), -1);
 /** Who it might be, for the app to suggest. Measured the same day: from 0.3 up, 26 of 27 were right. */

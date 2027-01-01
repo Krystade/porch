@@ -12,7 +12,7 @@ import { BatteryWatch } from './battery.ts';
 import { type DoorAnswer, serveDoorAsks } from './door-asks.ts';
 import { DoorLock } from './door-lock.ts';
 import { heedKeeper } from './keep-running.ts';
-import { ClearWatch, viewOf } from './door-view.ts';
+import { ClearWatch, isShut, viewOf } from './door-view.ts';
 import { accessToken, doorSwitch, setSwitch } from './door-switch.ts';
 import { faceEngine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
@@ -25,7 +25,8 @@ import { servePeople } from './people-book.ts';
 import { watchJoins, watchPhone } from './phone-watch.ts';
 import { Pusher, vapidSender, wants } from './push.ts';
 import { noteRelock, relockDone, relockLeft } from './relock-note.ts';
-import { DoorDecision, loadResidents } from './residents.ts';
+import { HOLD_MS, WhoWatch, quietList } from './quiet.ts';
+import { DoorDecision, MATCH, loadResidents } from './residents.ts';
 import { RingLink, findDoorbells, routeRingLogs, startPush } from './ring.ts';
 import { LockLine, lockStatus } from './smartrent.ts';
 import { Store } from './store.ts';
@@ -126,6 +127,8 @@ const { raw, cams } = await Promise.race([findDoorbells(api, log, new RingLink(l
 if (!cams.length) await giveUp('no doorbell found');
 const cam = cams[0];
 
+/** The door shut with nobody there. */
+const shutViews: Float32Array[] = existsSync(paths.shutViews) ? JSON.parse(readFileSync(paths.shutViews, 'utf8')).map((v: number[]) => Float32Array.from(v)) : [];
 let opening = false;
 /** Set while an unlocked door waits to be locked again. */
 interface After { clear: ClearWatch; until: number; state: string; opened: boolean; done: boolean }
@@ -135,22 +138,27 @@ let after: After | null = null;
 let hangUp: (() => void) | null = null;
 /** What the running call is for. `unlock`: faces are checked. `stay`: it goes on though nobody moves. `line`: for alerts,
  * how close is close enough to stop looking. Anything asked for meanwhile is added to it. */
-interface Want { unlock?: boolean; stay?: boolean; line?: number }
-let want = { until: 0, unlock: false, stay: false, line: 0, asks: 0 };
+interface Want { unlock?: boolean; stay?: boolean; line?: number; /** A phone is quiet for some people, so say who it is. */ who?: boolean }
+let want = { until: 0, unlock: false, stay: false, line: 0, who: false, asks: 0 };
 /** How many of them the last call took in before it ended. */
 let heard = 0;
 function asked(w: Want, ms: number) {
-  want = { until: Math.max(want.until, Date.now() + ms), unlock: want.unlock || !!w.unlock, stay: want.stay || !!w.stay, line: Math.max(want.line, w.line ?? 0), asks: want.asks + 1 };
+  want = { until: Math.max(want.until, Date.now() + ms), unlock: want.unlock || !!w.unlock, stay: want.stay || !!w.stay, line: Math.max(want.line, w.line ?? 0), who: want.who || !!w.who, asks: want.asks + 1 };
   if (w.unlock && !after) lock.prepare();
 }
-/** Tells the recorder how close someone is. */
-const tellNear = (reach: number, seen: number) => void store.db.doc('status/near').set({ reach, seen }).catch((e) => log(`near: not passed on: ${(e as Error).message}`));
-let near = new NearWatch();
+/** Tells the recorder how close someone is, who it is, and whether the door may be about to unlock for them. One at a time,
+ * so an older word never lands on a newer one. */
+let telling: Promise<unknown> = Promise.resolve();
+const tellNear = (reach: number, seen: number) => {
+  const d = { reach, seen, who: whom.who, arriving: doorSwitch().on && door.waiting(seen) };
+  telling = telling.then(() => store.db.doc('status/near').set(d)).catch((e) => log(`near: not passed on: ${(e as Error).message}`));
+};
+let near = new NearWatch(), whom = new WhoWatch();
 /** Watches the doorbell's video until someone may come in or time is up. `why` starts the clock in the log. */
 async function look(why: string, since: number, ms = LOOK_MS, w: Want = { unlock: true, stay: true }): Promise<boolean> {
-  if (looking) { if (!after) { near = new NearWatch(); asked(w, ms); if (w.unlock) void publish(); } return true; }
+  if (looking) { if (!after) { near = new NearWatch(); whom = new WhoWatch(); asked(w, ms); if (w.unlock) void publish(); } return true; }
   looking = true;
-  want = { until: 0, unlock: false, stay: false, line: 0, asks: 0 };
+  want = { until: 0, unlock: false, stay: false, line: 0, who: false, asks: 0 };
   asked(w, ms);
   if (want.unlock) void publish();
   // Ring sometimes ends a call before its first picture: ask again rather than miss the visit.
@@ -183,13 +191,14 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
   log(`looking (${why})`);
   let first: Float32Array | null = null;   // the door is still locked, so shut
   let call: any = null, video: LiveVideo | null = null, timer: NodeJS.Timeout | undefined, ask: NodeJS.Timeout | undefined, seen = 0;
-  near = new NearWatch();
+  near = new NearWatch(); whom = new WhoWatch();
   try {
-    let newest: View | null = null, viewed = 0, busy = false, checked = 0, faces = 0, best = -1, done = false, lost = 0, told = 0, faceAt = 0, stopped = false;
+    let newest: View | null = null, viewed = 0, busy = false, checked = 0, faces = 0, best = -1, done = false, lost = 0, told = 0, faceAt = 0, stopped = false, lineAt = 0;
     const nearby = (got: View[]) => {
       const now = Date.now();
       if (video && video.order.lost !== lost) { lost = video.order.lost; near.damaged(now); }
       const r = near.see(small(got[got.length - 1]), now);
+      if (r < want.line) lineAt = 0; else lineAt ||= now;
       // In steps, so a whole visit is a handful of messages. A new visit in the same call starts over.
       if (r < told) told = 0;
       if (r < LINES.min || (r < told + 0.05 && !(r >= want.line && told < want.line))) return;
@@ -202,7 +211,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
       if (after) return now >= after.until;
       if (now >= want.until) return true;
       if (want.stay || !seen) return false;
-      if (!want.unlock && near.reach >= want.line) return true;
+      if (!want.unlock && near.reach >= want.line && (!want.who || whom.who.ids.length || whom.who.opened || (lineAt && now - lineAt >= HOLD_MS))) return true;
       return near.quiet(now) >= QUIET_MS && now - faceAt >= QUIET_MS;
     };
     const check = async () => {
@@ -212,7 +221,13 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
         while (newest && !done) {   // always the newest frame: falling behind would mean judging the past
           const f = newest, at = Date.now();
           newest = null;
-          if (!after && !want.unlock) { first ??= viewOf(f); continue; }
+          if (!after) {
+            const v = viewOf(f);
+            first ??= v;
+            // A smeared picture looks like an open door.
+            if (shutViews.length && near.clear(at) && whom.door(shutViews.some((s) => isShut(v, s)))) { log(`the door is open after ${took()}`); if (told) tellNear(told, at); }
+            if (!want.unlock && !want.who) continue;
+          }
           if (after && at - viewed < VIEW_MS) continue;
           checked++;
           if (after) {
@@ -224,11 +239,13 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
             if (r.lock && after.opened && !lock.busy) { log('nobody in view for 15 s: locking'); after.done = done = true; call.stop(); void lock.lockAgain().catch((e) => log(`locking failed: ${(e as Error).message}`)); }
             continue;
           }
-          first ??= viewOf(f);
           const found = await facesIn(engine!, f, MIN_FACE);
           if (found.length) faceAt = at;
           for (const { face, from } of found) {
-            const r = door.face(await engine!.embed(from, face), at);
+            const v = await engine!.embed(from, face), id = book?.who(v, MATCH);
+            if (id && whom.face(id)) { log(`someone with a name is there after ${took()}`); if (told) tellNear(told, at); }
+            if (!want.unlock) continue;
+            const r = door.face(v, at);
             if (!faces++) log(`first face after ${took()}`);
             best = Math.max(best, r.score);
             if (r.name) log(`${r.name} matches (${r.score.toFixed(2)}, ${Math.round(face.w)} px) after ${took()}`);
@@ -238,7 +255,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
               want.until = 0;
               if (!real) { done = true; call.stop(); break; }
               opening = true;
-              after = { clear: new ClearWatch([first, viewOf(f)]), until: Date.now() + AFTER_MS, state: '', opened: false, done: false };
+              after = { clear: new ClearWatch([first!, viewOf(f)]), until: Date.now() + AFTER_MS, state: '', opened: false, done: false };
               clearInterval(timer); timer = setTimeout(() => call.stop(), AFTER_MS);
               const mine = after;
               void publish();
@@ -279,10 +296,12 @@ const phones = residents.filter((r) => r.confirmed).map((r) => watchPhone(r.phon
   door.phone(r.name, at);
   void look(`${r.name}'s phone arrived`, at);
 }));
-/** The furthest line of the phones that want to know who comes near; 0 when none does, or the mode keeps them quiet. */
+/** The furthest line of the phones that want to know who comes near (0 when none does, or the mode keeps them quiet), and
+ * whether any of them is quiet for some people. */
 async function nearLine() {
   const [mode, devices] = await Promise.all([store.db.doc('status/mode').get(), store.devices()]);
-  return ['home', 'disarmed'].includes(mode.get('mode')) ? 0 : Math.max(0, ...devices.filter((d) => wants(d, 'near') || wants(d, 'nearPerson')).map(lineOf));
+  const near = ['home', 'disarmed'].includes(mode.get('mode')) ? [] : devices.filter((d) => wants(d, 'near') || wants(d, 'nearPerson'));
+  return { line: Math.max(0, ...near.map(lineOf)), who: near.some((d) => quietList(d).length > 0) };
 }
 cam.onEvent((e) => {
   // Video is worth the battery only if it could end in an unlock (someone's phone just came back, or is still out), or
@@ -291,13 +310,12 @@ cam.onEvent((e) => {
   if (unlock) void look(why, e.at, MOTION_MS, { unlock });
   // A ring alerts everyone by itself.
   if (e.kind === 'ring') { if (!unlock) log('ring: nobody just arrived, not looking'); return; }
-  void nearLine().then((line) => {
-    if (line) return look(why, e.at, NEAR_MS, { line });
+  void nearLine().then(({ line, who }) => {
+    if (line) return look(why, e.at, NEAR_MS, { line, who });
     if (!unlock) log('motion: nobody just arrived, not looking');
   }).catch((err) => log(`who wants near alerts can't be read: ${(err as Error).message}`));
 });
 // The button and the switch in Porch.
-const shutViews: Float32Array[] = existsSync(paths.shutViews) ? JSON.parse(readFileSync(paths.shutViews, 'utf8')).map((v: number[]) => Float32Array.from(v)) : [];
 serveDoorAsks(store.db, {
   hears: (ok) => { shown.hears = ok; void publish(); },
   log, busy: () => lock.busy,
@@ -316,7 +334,7 @@ serveDoorAsks(store.db, {
   lock: async () => {
     log('LOCKING with the button in Porch');
     if (after) { after.done = true; hangUp?.(); }
-    return lock.lockAgain(true);
+    return lock.lockAgain();
   },
   auto: async (on) => {
     if (on) {

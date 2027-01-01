@@ -4,7 +4,9 @@
 
 export interface Prefs { rings: boolean; motion: boolean; peopleOnly: boolean; nearOnly: boolean; packages: boolean; summary: boolean; offlineAlerts: boolean;
   /** How far down the door picture (0 to 1) someone's feet must get to be near. Unset: the usual line. */
-  nearLine?: number }
+  nearLine?: number;
+  /** People (by id) this phone wants no "Near the door" alert about. */
+  quietFor?: string[] }
 /** The same numbers as the recorder's near-door.ts. */
 export const NEAR_LINE = 0.85, LINE_MIN = 0.6, LINE_MAX = 0.95;
 export const NO_PREFS: Prefs = { rings: false, motion: false, peopleOnly: false, nearOnly: false, packages: false, summary: false, offlineAlerts: false };

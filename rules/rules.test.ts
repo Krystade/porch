@@ -111,7 +111,8 @@ describe('firestore', () => {
 describe('alert switches', () => {
   it('packages/summary are optional booleans on a device, nothing else new', async () => {
     const db = household().firestore();
-    await assertSucceeds(setDoc(doc(db, `members/${H}/devices/d9`), { subscription: sub, rings: true, motion: false, packages: true, summary: false, peopleOnly: true, nearOnly: true, nearLine: 0.7 }));
+    await assertSucceeds(setDoc(doc(db, `members/${H}/devices/d9`), { subscription: sub, rings: true, motion: false, packages: true, summary: false, peopleOnly: true, nearOnly: true, nearLine: 0.7, quietFor: ['p1'] }));
+    for (const quietFor of ['p1', Array(21).fill('p')]) await assertFails(setDoc(doc(db, `members/${H}/devices/d7`), { subscription: sub, rings: true, motion: true, quietFor }));
     await assertSucceeds(setDoc(doc(db, `members/${H}/devices/d8`), { subscription: sub, rings: true, motion: false }));
     await assertFails(setDoc(doc(db, `members/${H}/devices/d7`), { subscription: sub, rings: true, motion: false, packages: 'yes' }));
     await assertFails(setDoc(doc(db, `members/${H}/devices/d7`), { subscription: sub, rings: true, motion: true, nearOnly: 'yes' }));

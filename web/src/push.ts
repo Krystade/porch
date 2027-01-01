@@ -43,10 +43,10 @@ function env(uid: string): PushEnv {
       const d = await getDoc(dev(id));
       if (!d.exists()) return null;
       const x = d.data();
-      return { rings: !!x.rings, motion: !!x.motion, peopleOnly: !!x.peopleOnly, nearOnly: !!x.nearOnly, packages: !!x.packages, summary: !!x.summary, offlineAlerts: !!x.offlineAlerts, ...(typeof x.nearLine === 'number' ? { nearLine: x.nearLine } : {}) };
+      return { rings: !!x.rings, motion: !!x.motion, peopleOnly: !!x.peopleOnly, nearOnly: !!x.nearOnly, packages: !!x.packages, summary: !!x.summary, offlineAlerts: !!x.offlineAlerts, ...(typeof x.nearLine === 'number' ? { nearLine: x.nearLine } : {}), ...(Array.isArray(x.quietFor) ? { quietFor: x.quietFor } : {}) };
     },
     writeDevice: (id, s, p) => setDoc(dev(id), {
-      subscription: { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } }, rings: p.rings, motion: p.motion, peopleOnly: p.peopleOnly, nearOnly: !!p.nearOnly, packages: p.packages, summary: p.summary, offlineAlerts: p.offlineAlerts, ...(p.nearLine != null ? { nearLine: p.nearLine } : {}),
+      subscription: { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } }, rings: p.rings, motion: p.motion, peopleOnly: p.peopleOnly, nearOnly: !!p.nearOnly, packages: p.packages, summary: p.summary, offlineAlerts: p.offlineAlerts, ...(p.nearLine != null ? { nearLine: p.nearLine } : {}), ...(p.quietFor?.length ? { quietFor: p.quietFor } : {}),
       ua: navigator.userAgent.slice(0, 120), updatedAt: Date.now(),
     }),
     deleteDevice: (id) => deleteDoc(dev(id)),

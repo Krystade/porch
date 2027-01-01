@@ -8,7 +8,7 @@ import { type FaceEngine, TEMPLATE, cosine, similarity, warp } from './faces.ts'
 import { ffmpegPath } from './ffmpeg.ts';
 import { frames } from './frames.ts';
 import { writeAtomic } from './ops.ts';
-import { type Person, type Pic, type Visit, CLEAR_W, KEEP_DAYS, addLook, addSorted, addVisit, countVisits, expired, group, guess, likeness, lookAlikes, merge, newId, notReady, profileOf, sameAs, sift } from './people.ts';
+import { type Person, type Pic, type Visit, CLEAR_W, KEEP_DAYS, addLook, addSorted, addVisit, countVisits, expired, group, guess, likeness, lookAlikes, merge, newId, notReady, ownLooks, profileOf, sameAs, sift } from './people.ts';
 import { FieldValue } from 'firebase-admin/firestore';
 import type { EventDoc, Store } from './store.ts';
 
@@ -237,7 +237,22 @@ export class PeopleBook {
     const p = this.people.find((x) => x.name === name);
     if (!p?.visits.length) return [];
     const face = profileOf(p);
-    return likeness(enrolled, [face]) >= 0.5 ? [face, ...(p.looks ?? []).map((l) => l.mean)] : [];
+    return likeness(enrolled, [face]) >= 0.5 ? [face, ...this.looksOf(p)] : [];
+  }
+  /** Worked out again only when someone's pictures change: the door asks for every face. */
+  private looks = new Map<Person, ArrayLike<number>[]>(); private looksFor = '';
+  private looksOf(p: Person) {
+    const now = this.people.map((x) => `${x.id} ${x.name} ${x.visits.length} ${x.visits.at(-1)?.at} ${x.looks?.length} ${x.looks?.at(-1)?.at}`).join();
+    if (now !== this.looksFor) { this.looks.clear(); this.looksFor = now; }
+    let l = this.looks.get(p);
+    if (!l) this.looks.set(p, l = ownLooks(p, this.people).map((x) => x.mean));
+    return l;
+  }
+  /** Who this face is, by id, of everyone with a name; null when nobody is close enough. For alerts only. */
+  who(v: ArrayLike<number>, least: number): string | null {
+    let best: Person | null = null, score = least;
+    for (const p of this.people) if (p.name && p.visits.length) { const s = likeness(v, [profileOf(p), ...this.looksOf(p)]); if (s >= score) { best = p; score = s; } }
+    return best?.id ?? null;
   }
 }
 
@@ -252,7 +267,8 @@ export function servePeople(store: Store, engine: FaceEngine, o: { dir: string; 
     ask: (id, d) => db.doc(`faces/${id}`).set(d),
     asked: (id) => db.doc(`faces/${id}`).delete(),
     rate: (id, d) => db.doc(`faces/${id}`).update({ ...d }),
-    moved: async (from, to) => { for (const c of ['access', 'events']) for (const d of (await db.collection(c).where('people', 'array-contains', from).get()).docs) await d.ref.update({ people: [...new Set((d.get('people') as string[]).map((x) => (x === from ? to : x)))] }); },
+    moved: async (from, to) => { for (const c of ['access', 'events']) for (const d of (await db.collection(c).where('people', 'array-contains', from).get()).docs) await d.ref.update({ people: [...new Set((d.get('people') as string[]).map((x) => (x === from ? to : x)))] });
+      for (const v of await store.devices()) if (v.quietFor?.includes(from)) await db.doc(v.path).update({ quietFor: [...new Set(v.quietFor.map((x) => (x === from ? to : x)))] }); },
     upload: (path, jpg) => store.upload(path, jpg, 'image/jpeg'),
     remove: (path) => store.bucket().file(path).delete(),
   });

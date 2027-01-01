@@ -14,6 +14,8 @@ import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
 import { listener } from './listen.ts';
 import { existsSync, readFileSync } from 'node:fs';
+import { FieldPath } from 'firebase-admin/firestore';
+import { keepListening } from './listening.ts';
 import { nearDoor } from './near-door.ts';
 import { heedKeeper } from './keep-running.ts';
 import { fileLog, guardProcess, optional, rateLimited, setupOrExit, singleInstance, startWithRetry } from './ops.ts';
@@ -74,9 +76,11 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
     listen: listener(join(import.meta.dirname, '..', '.models'), log) });
   busy = () => rec.busy;
   // What the door watcher sees on the live video, long before the clip is there.
-  const watchNear = () => store.db.doc('status/near').onSnapshot((d) => { if (typeof d.get('reach') === 'number') rec.sawNear({ reach: d.get('reach'), seen: d.get('seen') }); },
+  const watchNear = () => store.db.doc('status/near').onSnapshot((d) => { if (typeof d.get('reach') === 'number') rec.sawNear({ reach: d.get('reach'), seen: d.get('seen'), who: d.get('who'), arriving: d.get('arriving') === true }); },
     (e) => { log(`near watch failed: ${e.message}; retrying in 1 min`); setTimeout(watchNear, 60_000); });
   watchNear();
+  // An unlock is the one alert of that arrival.
+  keepListening(store.db.collection('status').where(FieldPath.documentId(), '==', 'door'), (s) => { const at = s.docs[0]?.get('last')?.at; if (typeof at === 'number') rec.unlocked(at); }, { log, what: 'unlocks' });
   stop = () => Promise.race([rec.idle(), new Promise<void>((r) => setTimeout(r, 20_000))]);
 
   const lastBeat = await store.lastHeartbeat().catch(() => null);

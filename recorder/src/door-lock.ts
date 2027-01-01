@@ -75,18 +75,19 @@ export class DoorLock {
     if (sent) { clearTimeout(this.reminder); this.reminder = setTimeout(() => void this.remind(), this.d.remindMs ?? 5 * 60_000); this.reminder.unref?.(); }
     return opened ? 'opened' : ok ? 'already' : null;
   }
-  /** Locks the door again, unless someone already has. With the button in Porch only a failure is worth an alert. */
-  async lockAgain(button = false): Promise<boolean> {
+  /** Locks the door again, unless someone already has. */
+  async lockAgain(): Promise<boolean> {
     this.working++;
-    try { return await this.shut(button); } finally { this.working--; }
+    try { return await this.shut(); } finally { this.working--; }
   }
-  private async shut(button: boolean): Promise<boolean> {
+  private async shut(): Promise<boolean> {
     if (await this.d.locked().catch(() => null) === true) { this.d.log('already locked by hand'); this.known(true); return true; }
     const t = Date.now();
     const ok = await relock(this.d.connect, this.d.log) || await this.d.locked().catch(() => null) === true;
     this.d.log(ok ? `LOCKED AGAIN, ${((Date.now() - t) / 1000).toFixed(1)} s after deciding to` : 'COULD NOT LOCK');
     this.known(ok ? true : null);
-    if (!ok || !button) await this.tell(ok ? 'Front door locked again' : "Couldn't lock the front door", ok ? 'Nobody in view for 15 seconds.' : 'Lock it by hand.', !ok);
+    // One alert per arrival: "unlocked" was it, and only a door that didn't lock is news.
+    if (!ok) await this.tell("Couldn't lock the front door", 'Lock it by hand.', true);
     return ok;
   }
   /** The camera never showed a shut door with nobody there, or can't be asked. */

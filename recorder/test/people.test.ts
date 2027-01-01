@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { allowedNow, covers, readAccess, type AccessTime } from '../src/access.ts';
 import { PeopleBook, type BookDeps } from '../src/people-book.ts';
 import { cosine } from '../src/faces.ts';
-import { KEEP_DAYS, READY, addVisit, countVisits, group, notReady, profileOf, sameAs, sift, tracks, type Person, type Pic } from '../src/people.ts';
+import { KEEP_DAYS, READY, addVisit, countVisits, group, notReady, ownLooks, profileOf, sameAs, sift, tracks, type Person, type Pic } from '../src/people.ts';
 import { AGAIN_MS, DoorDecision } from '../src/residents.ts';
 
 let seed = 7;
@@ -30,6 +30,12 @@ describe('grouping', () => {
     const p = person('Sam', A, 2);
     addVisit(p, { event: 'soon', at: DAY + 60_000, n: 3, mean: near(A) });
     expect([p.visits.length, countVisits(p)]).toEqual([3, 2]);
+  });
+  it('a learned picture that looks like someone else is left out', () => {
+    const at = (x: number) => [x, Math.sqrt(1 - x * x), 0], v = (mean: number[]) => ({ event: 'e', at: 1, n: 3, mean });
+    const jo: Person = { id: '1', name: 'Jo', visits: [v([0, 0, 1])], looks: [v(at(0.39)), v(at(0.41))] };
+    const who = (name: string | null): Person => ({ id: '2', name, visits: [v([1, 0, 0])] });
+    expect([who('Al'), who(null), who('Jo')].map((o) => ownLooks(jo, [jo, o]).length)).toEqual([1, 2, 2]);
   });
   it('is ready from the first visit, while all of them agree and not while someone else looks alike', () => {
     expect(notReady(person('Sam', A, READY - 1), [])).toEqual({ more: 1 });
@@ -130,6 +136,7 @@ describe('the book', () => {
     expect([t.tray.size, t.tags.e2, t.docs.get(jo).visits, t.b.people[0].looks?.length]).toEqual([0, [jo], 1, 1]);
     expect(t.b.grown('Jo', A).length).toBe(2);
     expect(t.b.grown('Jo', B)).toEqual([]);   // not who enrolled: nothing learned counts
+    expect([t.b.who(A, 0.45), t.b.who(B, 0.45)]).toEqual([t.b.people.find((p) => p.name === 'Jo')!.id, null]);
     // Face alone goes by the one clear visit; the hard picture has no part in it.
     const [f] = t.b.faces(new Set([jo]));
     expect([f.allowed, cosine(f.face, profileOf({ ...t.b.people[0], looks: [] }))]).toEqual([true, expect.closeTo(1, 5)]);

@@ -132,6 +132,8 @@ export class NearWatch {
   get reach() { return this.top[2]; }
   /** Packets were lost for good: the picture smears until the next full one, which looks like movement. */
   damaged(at: number) { this.skip = this.moved = at + DAMAGED_MS; this.kept = []; }
+  /** Whether the picture can be trusted now. */
+  clear(at: number) { return at >= this.skip; }
   see(p: Uint8Array, at: number): number {
     this.moved ??= at;
     if (at < this.skip) return this.reach;

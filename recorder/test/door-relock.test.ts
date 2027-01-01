@@ -57,7 +57,7 @@ test('the reminder of one unlock is gone once the door was locked', async () => 
   const lock = new DoorLock({ enabled: () => true, log: () => {}, remindMs: 40, connect: async () => ({ set: async () => true, close: () => {} }) as never, locked: async () => false, alert: async (t) => { seen.push(t); return 1; } });
   await lock.unlock('Sam'); await lock.lockAgain();
   await new Promise((r) => setTimeout(r, 90));
-  expect(seen).toEqual(['Front door unlocked', 'Front door locked again']);
+  expect(seen).toEqual(['Front door unlocked']);
   await lock.unlock('Sam'); await new Promise((r) => setTimeout(r, 90));
   expect(seen.at(-1)).toBe('Front door still unlocked');
 });

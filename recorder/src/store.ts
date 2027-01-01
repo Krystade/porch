@@ -76,7 +76,9 @@ export function overKept(kept: { id: string; bytes?: number; keptAt?: number }[]
 }
 export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean; peopleOnly?: boolean; nearOnly?: boolean;
   /** How close counts as near for this phone (see near-door.ts). */
-  nearLine?: number }
+  nearLine?: number;
+  /** People (people/{id}) it wants no "Near the door" alert about. */
+  quietFor?: string[] }
 
 export class Store {
   readonly db: Firestore;
