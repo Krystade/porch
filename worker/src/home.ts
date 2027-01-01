@@ -5,7 +5,7 @@ import { accessToken, Firestore, parseServiceAccount } from './firestore';
 // A trial: it only writes down when each signal came, in homes/{time}. Nothing reads it, least of all the door.
 
 /** What can set off the phone's automation. Anything else is refused, so nothing typed on a phone is stored. */
-export const SIGNALS = ['arrive', 'carplay', 'wifi', 'test'] as const;
+export const SIGNALS = ['arrive', 'carplay', 'bluetooth', 'wifi', 'test'] as const;
 export type Signal = (typeof SIGNALS)[number];
 
 /** The same time whatever the guess, so the answer's speed gives nothing away. */
