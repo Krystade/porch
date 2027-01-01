@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { doc, onSnapshot, runTransaction } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { useNow } from './data';
+import { useNet, useNow } from './data';
 import { doorError, doorView, type DoorAsk, type DoorStatus, type DoorView } from './door';
 
 const ANSWER_MS = 40_000, CHECK_MS = 30_000, HOLD_MS = 700, CONFIRM_MS = 4_000;
@@ -10,13 +10,15 @@ const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b
 /** A transaction, because a plain write made offline would be sent whenever the phone reconnects. */
 const send = (what: DoorAsk | 'check', id: string) => runTransaction(db, async (t) => { t.set(doc(db, 'door', what === 'check' ? 'check' : 'do'), { do: what, by: auth.currentUser!.uid, id }); }, { maxAttempts: 1 });
 
-export interface DoorCtl { view: DoorView | null; busy: DoorAsk | null; err: string | null; ask: (what: DoorAsk) => void }
+export interface DoorCtl { view: DoorView | null; who?: string[]; busy: DoorAsk | null; err: string | null; ask: (what: DoorAsk) => void }
 export function useDoor(): DoorCtl {
   const now = useNow(15_000);
   const [st, setSt] = useState<DoorStatus | null>(null);
+  const [cached, setCached] = useState(false);
+  const net = useNet(cached);
   const [going, setGoing] = useState<{ what: DoorAsk; id: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => onSnapshot(doc(db, 'status', 'door'), (s) => setSt(s.exists() ? (s.data() as DoorStatus) : null), () => setSt(null)), []);
+  useEffect(() => onSnapshot(doc(db, 'status', 'door'), { includeMetadataChanges: true }, (s) => { setCached(s.metadata.fromCache); setSt(s.exists() ? (s.data() as DoorStatus) : null); }, () => setSt(null)), []);
   const there = !!st;
   // Someone may have used the keypad: ask the PC to look while the app is in front.
   useEffect(() => {
@@ -32,7 +34,7 @@ export function useDoor(): DoorCtl {
   useEffect(() => { if (!going) return; const t = setTimeout(() => end(going.what, going.id, 'no-answer'), ANSWER_MS); return () => clearTimeout(t); }, [going]);
   useEffect(() => { if (!err) return; const t = setTimeout(() => setErr(null), 8_000); return () => clearTimeout(t); }, [err]);
   return {
-    view: doorView(st, Math.max(now, Date.now())), busy: going?.what ?? null, err,
+    view: doorView(st, Math.max(now, Date.now()), net), who: st?.who, busy: going?.what ?? null, err,
     ask: (what) => {
       if (going) return;
       const id = newId();

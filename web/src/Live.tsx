@@ -3,7 +3,7 @@ import { addDoc, collection, doc, getDoc, limit, onSnapshot, orderBy, query, set
 import { auth, db } from './firebase';
 import { afterPress, eventAt, ringAgo } from './talk';
 import { stillMs } from './testflags';
-import { useFileUrl, useNow } from './data';
+import { useFileUrl, useNet, useNow } from './data';
 import { recorderState } from './Activity';
 import { clock, weekday } from './time';
 import { LiveController, pickIce, type Signal } from './liveSession';
@@ -69,8 +69,8 @@ function useLiveReady() {
 }
 
 /** Live view through the home PC: we send a WebRTC offer via Firestore, the PC answers and forwards Ring's stream. */
-export function Live({ door, ctl, status, loaded = true, eventId, autoStart, onSeeRing }: {
-  door: DoorCtl; ctl: LiveController; status: RecorderStatus | null; loaded?: boolean; eventId?: string | null; autoStart?: boolean; onSeeRing?: (id: string) => void;
+export function Live({ door, ctl, status, loaded = true, fromCache = false, eventId, autoStart, onSeeRing }: {
+  door: DoorCtl; ctl: LiveController; status: RecorderStatus | null; loaded?: boolean; fromCache?: boolean; eventId?: string | null; autoStart?: boolean; onSeeRing?: (id: string) => void;
 }) {
   useLive(ctl);
   const phase = ctl.phase;
@@ -79,6 +79,7 @@ export function Live({ door, ctl, status, loaded = true, eventId, autoStart, onS
   const now = useNow(1000);
   const rec = recorderState(status, now);
   const ready = useLiveReady();
+  const checking = useNet(fromCache) === 'checking';
   const latest = useLatestPicture();
   const rang = useEventPicture(eventId ?? null);
   const pic = rang ?? latest;
@@ -146,7 +147,7 @@ export function Live({ door, ctl, status, loaded = true, eventId, autoStart, onS
   }
 
   const camName = cam?.name ?? 'Front Door';
-  const line = !loaded ? 'Checking the home PC…' : !rec.online
+  const line = !loaded || (checking && !rec.online) ? 'Checking the home PC…' : !rec.online
     ? (rec.since ? `Recorder offline since ${clock(rec.since)}${now - rec.since > 86_400_000 ? ` ${weekday(rec.since)}` : ''}` : "The recorder hasn't checked in yet")
     : !ready ? 'Live view is restarting on the home PC'
     : pic ? `${camName} · picture from ${clock(pic.at)}` : camName;
@@ -189,7 +190,7 @@ export function Live({ door, ctl, status, loaded = true, eventId, autoStart, onS
             <button className="primary" onClick={() => ctl.keep()} data-testid="live-keep">Keep watching</button>
           </div>
         )}
-        <div className={`live-status ${!loaded || (rec.online && ready) ? '' : 'bad'}`} data-testid="live-status">
+        <div className={`live-status ${!loaded || (checking && !rec.online) || (rec.online && ready) ? '' : 'bad'}`} data-testid="live-status">
           {showRing && ringAt ? <b>Rang {ringAgo(ringAt, now)} ago · </b> : null}{line}
         </div>
       </div>

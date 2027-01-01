@@ -5,9 +5,10 @@ Every 5 minutes it reads `status/recorder` in Firestore (`krystade-porch`). The 
 - If `at` is more than **10 minutes** old and the watchdog doesn't already know it's down, it sends one push: **"Porch is offline"**, with the body "The recorder hasn't checked in since 2:39 AM." The time is in America/Los_Angeles. The weekday is added when the last check-in was on an earlier day.
 - When the heartbeat returns it sends **"Porch is back online"**, with the body "Offline 7 h 50 m." This is only sent if the offline alert reached someone.
 - Its state is kept in `status/watchdog` as `{ state: 'up' | 'down', since, notifiedAt }`. While down, `since` is the last heartbeat. While up, it is when the recorder came back. If an offline alert reaches no device, `notifiedAt` stays null and the alert is retried on the next tick.
+- While the recorder is up (and has been for 10 minutes) it does the same for two more things, each with its own state and alerts: the **door unlock** (`status/door`, over 10 minutes old; state in `status/watchdogDoor`) and the recorder's **contact with Ring** (`lastRingPollAt`, over 20 minutes old; state in `status/watchdogRing`). With the PC off there is only the one "Porch is offline".
 - **Recipients:** only `members/{uid}/devices/{id}` docs with `offlineAlerts == true`. A subscription whose push service answers 404/410 is deleted.
 - It pushes with the recorder's own VAPID pair, so existing subscriptions accept it. Both alerts share the tag `porch-recorder`, so "back online" replaces "offline" on the phone.
-- HTTP: `GET /` → `ok`, and `POST /home?how=arrive|carplay|bluetooth|wifi|test` with `Authorization: Bearer <HOME_TOKEN>`: a phone saying it is home, over cellular. A trial that only writes `homes/{ms}` = `{ at, how }`. Nothing reads it, and no member can (the rules don't name it). A wrong token gets a 404.
+- HTTP: only `GET /` → `ok`.
 
 ## Secrets
 
@@ -17,7 +18,6 @@ Every 5 minutes it reads `status/recorder` in Firestore (`krystade-porch`). The 
 | `VAPID_PUBLIC` | `recorder/.secrets/config.json` → `vapid.publicKey` |
 | `VAPID_PRIVATE` | `recorder/.secrets/config.json` → `vapid.privateKey` |
 | `VAPID_SUBJECT` | `recorder/.secrets/config.json` → `vapid.subject` |
-| `HOME_TOKEN` | `recorder/.secrets/home-token.txt`, put by hand: `npx wrangler secret put HOME_TOKEN < ../recorder/.secrets/home-token.txt` |
 
 `npm run setup-secrets` reads them and pipes each one to `wrangler secret put` on stdin. It never prints a value. Use `-- --dry-run` to check the files without storing anything. It also checks that the VAPID private key matches the public key.
 

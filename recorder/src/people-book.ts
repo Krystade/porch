@@ -1,4 +1,5 @@
 // Keeps the groups from people.ts: learns from each new clip, follows names given in the app, and tells the app who there is.
+import { keepListening } from './listening.ts';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -272,10 +273,10 @@ export function servePeople(store: Store, engine: FaceEngine, o: { dir: string; 
     } finally { rmSync(file, { force: true, maxRetries: 5, retryDelay: 200 }); }
     await book.learn(e.id, e.at, seen, e.names);
   };
-  db.collection('events').where('at', '>=', Date.now() - KEEP_DAYS * 86_400_000).orderBy('at').onSnapshot((s) => {
+  keepListening(db.collection('events').where('at', '>=', Date.now() - KEEP_DAYS * 86_400_000).orderBy('at'), (s) => {
     for (const ch of s.docChanges()) { const e = { ...(ch.doc.data() as EventDoc), id: ch.doc.id }; if (ch.type !== 'removed' && e.status === 'ready' && e.clip && !book.knows(e.id)) next('a clip', () => look(e)); }
-  }, (e) => log(`people can't be learned: ${e.message}`));
-  db.collection('people').onSnapshot((s) => {
+  }, { log, what: 'new clips' });
+  keepListening(db.collection('people'), (s) => {
     for (const ch of s.docChanges()) {
       if (ch.type === 'removed') continue;
       const id = ch.doc.id, d = ch.doc.data();
@@ -288,16 +289,16 @@ export function servePeople(store: Store, engine: FaceEngine, o: { dir: string; 
       const color = PALETTE.find((c) => !used.includes(c)) ?? PALETTE[parseInt(x.id.slice(0, 4), 16) % PALETTE.length] ?? PALETTE[0];
       used.push(color); void x.ref.update({ color }).catch(() => {});
     }
-  }, (e) => log(`names can't be heard: ${e.message}`));
+  }, { log, what: 'names' });
   // Sorted in the app: done after the time to undo it is over.
   const sorting = new Map<string, NodeJS.Timeout>();
-  db.collection('faces').where('to', '!=', null).onSnapshot((s) => {
+  keepListening(db.collection('faces').where('to', '!=', null), (s) => {
     for (const ch of s.docChanges()) {
       const id = ch.doc.id, d = ch.doc.data();
       clearTimeout(sorting.get(id)); sorting.delete(id);
       if (ch.type !== 'removed' && typeof d.to === 'string') sorting.set(id, setTimeout(() => { sorting.delete(id); next('sorting', () => book.sort(id, d.to, typeof d.name === 'string' ? d.name : '')); if (!sorting.size) next('grouping faces', () => book.arrange()); }, UNDO_MS));
     }
-  }, (e) => log(`sorted faces can't be heard: ${e.message}`));
+  }, { log, what: 'sorted faces' });
   next('tidying', () => book.tidy());
   next('grouping faces', () => book.arrange());
   setInterval(() => next('tidying', () => book.tidy()), 12 * 3600_000);

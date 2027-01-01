@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decide, duration, optedIn, pacificTime, STALE_MS, tick, type Beat, type Deps, type Device, type PushBody, type Watchdog } from '../src/watchdog';
+import { decide, DOOR, duration, optedIn, pacificTime, ringWatch, settled, STALE_MS, tick, type Beat, type Deps, type Device, type PushBody, type Watchdog } from '../src/watchdog';
 
 const MIN = 60_000;
 // Mon 21 Dec 2026, 10:39 UTC = 2:39 AM PST (UTC-8).
@@ -83,6 +83,23 @@ describe('decide', () => {
     expect(decide(T + MIN, { at: T }, up)).toEqual({ next: up, alert: null });
     expect(decide(T + MIN, { at: T }, null)).toEqual({ next: { state: 'up', since: T, notifiedAt: null }, alert: null });
     expect(decide(T, null, up)).toEqual({ next: up, alert: null });
+  });
+});
+
+describe('the door unlock and Ring', () => {
+  const up: Watchdog = { state: 'up', since: T - 86_400_000, notifiedAt: null };
+  it('say what stopped and what to do, under their own tags', () => {
+    expect(decide(T + 11 * MIN, { at: T }, up, DOOR).alert).toEqual({ title: 'The door unlock stopped', body: 'Use your code. No sign of it since 2:39 AM; the recorder is still on.' });
+    const ring = ringWatch('Ring sign-in needed');
+    expect(decide(T + 20 * MIN, { at: T }, up, ring).alert).toBeNull();
+    expect(decide(T + 21 * MIN, { at: T }, up, ring).alert).toEqual({ title: "Porch can't reach Ring", body: 'No visits seen since 2:39 AM: Ring sign-in needed.' });
+    expect(new Set([DOOR.tag, ring.tag, 'porch-recorder']).size).toBe(3);
+  });
+  it('are only judged while the recorder is up and has been for 10 minutes', () => {
+    const beat = { at: T - MIN, startedAt: T - 60 * MIN };
+    expect(settled(T, beat, up)).toBe(true);
+    expect([settled(T, null, up), settled(T, beat, null), settled(T, { at: T - 11 * MIN }, up), settled(T, beat, { ...up, state: 'down' }), settled(T, beat, { ...up, since: T - 5 * MIN }), settled(T, { at: T, startedAt: T - 5 * MIN }, up)])
+      .toEqual([false, false, false, false, false, false]);
   });
 });
 

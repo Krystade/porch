@@ -1,10 +1,11 @@
 // Top of Activity. In the Home Screen app: one tap turns on ring alerts, shown until this phone is subscribed (or its
 // owner turned alerts off on purpose in Settings). In a Safari tab, or with notifications refused, it says why there
 // are no alerts and can be put away for a while (states.ts alertsCard).
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { savePrefs, sendTestAlert, RINGS_ONLY, type Synced } from './push';
 import { justTurnedOn, type AlertsWriter } from './pushsync';
 import { alertsCard, type CardHidden } from './states';
+import { testAlertMessage, type TestOutcome } from './testalert';
 
 const HIDDEN_KEY = 'porch.alertsCardHidden';
 function loadHidden(): CardHidden | null {
@@ -16,6 +17,19 @@ export function AlertsCard({ uid, alerts, push, onHowToInstall }: { uid: string;
   const [err, setErr] = useState<string | null>(null);
   const [hidden, setHidden] = useState(loadHidden);
   const kind = alertsCard(alerts, hidden, Date.now());
+  // How the first alert went. A failure stays until it's read: this phone would otherwise miss rings without anyone knowing.
+  const [first, setFirst] = useState<'sending' | TestOutcome | { s: 'error'; why?: string } | null>(null);
+  const went = !!first && first !== 'sending' && (first.s === 'sent' || first.s === 'taken');
+  useEffect(() => { if (!went) return; const t = setTimeout(() => setFirst(null), 10_000); return () => clearTimeout(t); }, [went]);
+  if (first) return (
+    <div className="alertcard" data-testid="alerts-first">
+      <div className="ac-body" role="status">
+        <b>{first === 'sending' ? 'Alerts are on' : went ? 'Alerts are on' : "The test alert didn't arrive"}</b>
+        <p className={first === 'sending' || went ? '' : 'ac-err'}>{first === 'sending' ? 'Sending a test alert…' : testAlertMessage(first)}</p>
+        {first !== 'sending' && !went && <div className="ac-acts"><button className="btn small" onClick={() => setFirst(null)}>OK</button></div>}
+      </div>
+    </div>
+  );
   if (!kind || !alerts) return null;
 
   async function turnOn() {
@@ -24,7 +38,10 @@ export function AlertsCard({ uid, alerts, push, onHowToInstall }: { uid: string;
     try {
       const s = await push.tap(savePrefs(uid, kind === 'gone' ? before!.prefs : RINGS_ONLY));
       // A first alert right away, so this phone shows what a ring will look like.
-      if (justTurnedOn(before, s)) sendTestAlert(uid, s.deviceId!).catch(() => {});
+      if (justTurnedOn(before, s)) {
+        setFirst('sending');
+        sendTestAlert(uid, s.deviceId!).then(setFirst, (e) => setFirst({ s: 'error', why: (e as { code?: string }).code }));
+      }
     } catch (e) { setErr((e as Error).message || "Couldn't turn alerts on. Try again."); }
     finally { setBusy(false); }
   }

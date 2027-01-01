@@ -1,6 +1,7 @@
 // "Send test alert" in the app's Settings: the phone writes pushtest/{its device id} = {by, at}. The PC pushes a test
 // alert to that phone (to all of that member's phones if the id isn't one of them), logs each status, writes the
 // result back on the request so the phone can say what happened, then deletes the request a minute later.
+import { keepListening } from './listening.ts';
 import type { Firestore, Timestamp } from 'firebase-admin/firestore';
 import type { SendFn } from './push.ts';
 
@@ -62,7 +63,7 @@ export function serveTestPush(db: Firestore, send: SendFn, log: (m: string) => v
       .map((x) => ({ id: x.id, path: x.ref.path, subscription: x.get('subscription') })),
     dropDevice: (path) => db.doc(path).delete(),
   };
-  return db.collection('pushtest').onSnapshot((snap) => {
+  return keepListening(db.collection('pushtest'), (snap) => {
     for (const ch of snap.docChanges()) {
       const id = ch.doc.id;
       if (ch.type === 'removed') { handled.delete(id); continue; }
@@ -83,5 +84,5 @@ export function serveTestPush(db: Firestore, send: SendFn, log: (m: string) => v
         })
         .catch((e) => log(`test alert ${id}: result not written: ${(e as Error).message}`));
     }
-  }, (e) => log(`test alert listener failed: ${e.message}`));
+  }, { log, what: 'test alert requests' });
 }

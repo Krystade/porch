@@ -9,4 +9,5 @@ export interface PorchEvent {
 }
 export interface StorageStatus { at: number; rollingBytes: number; keptBytes: number; limitBytes: number; keptLimitBytes: number; oldestAt: number | null }
 export interface CameraStatus { id: string; name: string; model?: string; battery?: number | null; wifi?: number | null; wired?: boolean }
-export interface RecorderStatus { at: number; cameras?: CameraStatus[] }
+/** ringOk false: the PC runs but can't read Ring; lastError says why. */
+export interface RecorderStatus { at: number; cameras?: CameraStatus[]; ringOk?: boolean; lastError?: string | null }

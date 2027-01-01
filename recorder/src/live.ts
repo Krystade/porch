@@ -2,6 +2,7 @@
 // forwards its RTP (H.264 + Opus/PCMU, no re-encoding) to every watching phone. Firestore is only the signalling
 // channel (non-trickle: each side sends one complete SDP). Phones write a livelog/{id} record when a session ends;
 // the PC logs one line per record and keeps them 7 days.
+import { keepListening } from './listening.ts';
 import { MediaStreamTrack, RTCPeerConnection, RTCRtpCodecParameters, type RtpPacket } from 'werift';
 import type { Firestore } from 'firebase-admin/firestore';
 import { pcIceServers, scheduleTurn, type IceServer } from './turn.ts';
@@ -151,10 +152,10 @@ export function serveLive(db: Firestore, cams: LiveCamera[], log: (m: string) =>
   listen();
   ready(true);
   // Phone diagnostics: one line each in recorder.log.
-  const logsFrom = Date.now();
-  const unsubLogs = db.collection('livelog').where('at', '>', logsFrom - 60 * 60_000).onSnapshot((snap) => {
-    for (const ch of snap.docChanges()) if (ch.type === 'added' && (ch.doc.createTime?.toMillis() ?? 0) >= logsFrom) log(liveLogLine(ch.doc.id, ch.doc.data() as LiveLog));
-  }, (e) => log(`livelog listener failed: ${e.message}`));
+  const logsFrom = Date.now(), logged = new Set<string>();
+  const unsubLogs = keepListening(db.collection('livelog').where('at', '>', logsFrom - 60 * 60_000), (snap) => {
+    for (const ch of snap.docChanges()) if (ch.type === 'added' && !logged.has(ch.doc.id) && (ch.doc.createTime?.toMillis() ?? 0) >= logsFrom) { logged.add(ch.doc.id); log(liveLogLine(ch.doc.id, ch.doc.data() as LiveLog)); }
+  }, { log, what: 'phone diagnostics' });
   // Old session docs are clutter; diagnostics are kept a week.
   const sweep = setInterval(() => sweepLive(db).catch(() => {}), 3600_000);
   return () => { stopped = true; clearTimeout(retry); unsub(); unsubLogs(); clearInterval(sweep); turn.stop(); };

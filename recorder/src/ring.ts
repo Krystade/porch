@@ -117,6 +117,10 @@ export class RingCameraSource implements CameraSource {
         person: ding?.detection_type === 'human' || ding?.subtype === 'human' });
     });
   }
+  /** A push ring-client-api got but passed over. True when nothing else has reported that visit. */
+  fromPush(p: { kind: EventKind; at: number | null; ringId?: string }) {
+    return this.listeners.length > 0 && this.deliver({ kind: p.kind, at: Math.min(p.at ?? Date.now(), Date.now()), via: 'push', person: false, ringId: p.ringId });
+  }
   /** Hands a visit to the pipeline unless a faster route already did (see sameVisit). */
   private deliver(e: CameraEvent): boolean {
     const t = Date.now();
@@ -242,7 +246,7 @@ export async function ringDoorbells(tokenFile: string, log: Log = () => {}, link
       api, cams, link,
       watch: (since) => {
         const stops = [pollHistory(rest, cams, { since, link, log }), pollActive(rest, cams, { link, log })];
-        if (raw) stops.push(startPush(api, raw, log));
+        if (raw) stops.push(startPush(api, raw, log, { cams }));
         else instrumentPush((api as any).pushReceiver, log);
         return () => stops.forEach((s) => s());
       },
@@ -287,24 +291,48 @@ export async function findDoorbells(api: RingApi, log: Log, link: RingLink): Pro
 }
 
 /** Logs what Ring's push channel does: whether it works for a shared user is unproven, and it used to fail silently. */
-function instrumentPush(pr: any, log: Log) {
+function instrumentPush(pr: any, log: Log, cams: RingCameraSource[] = [], readyAt = () => 0) {
   if (!pr || pr.__porchLogged) return;
   pr.__porchLogged = true;
   const limited = rateLimited(log);
-  pr.on?.('ON_CONNECT', () => limited('push-connect', 'Ring push: connected to Google (FCM)'));
+  let connectedAt = 0;
+  pr.on?.('ON_CONNECT', () => { connectedAt = Date.now(); limited('push-connect', 'Ring push: connected to Google (FCM)'); });
   pr.on?.('ON_DISCONNECT', () => limited('push-disconnect', 'Ring push: disconnected from Google (FCM); it reconnects by itself'));
   pr.onCredentialsChanged?.(() => log('Ring push: new FCM credentials; sending Ring the new token'));
   pr.onNotification?.(({ message }: { message?: { data?: Record<string, string> } }) => {
     let cat = 'no category';
     try { cat = JSON.parse(message?.data?.android_config ?? '{}').category ?? cat; } catch { cat = 'unreadable'; }
     log(`Ring push: message (${cat})`);
+    // The library drops a push that isn't laid out as it expects: on Dec 31 a ring then waited 70 s for the event list.
+    // What comes in the first seconds after connecting are repeats of old ones.
+    const p = readPush(message?.data, cams);
+    if (!p || !readyAt() || Date.now() - Math.max(readyAt(), connectedAt) < 3_000) return;
+    setTimeout(() => { if (p.cam.fromPush(p)) log(`Ring push: ${p.kind} taken from the message itself; its fields: ${fieldsOf(message?.data)}`); }, 400);
   });
+}
+
+const parsed = (v: unknown) => { try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return null; } };
+/** Ids are longer than a number holds exactly, so they're read as text. */
+const idIn = (s: unknown, of: string) => new RegExp(`"${of}"\\s*:\\s*\\{[^{}]*?"id"\\s*:\\s*"?(\\d+)`).exec(typeof s === 'string' ? s : '')?.[1];
+/** The ring or motion a raw push message is about; null when it's about something else or another device. */
+export function readPush(data: Record<string, string> | undefined, cams: RingCameraSource[]) {
+  const cat = parsed(data?.android_config)?.category;
+  const kind: EventKind | null = cat === PushNotificationAction.Ding ? 'ring' : cat === PushNotificationAction.Motion ? 'motion' : null;
+  if (!data || !kind) return null;
+  const device = idIn(data.data, 'device'), cam = device ? cams.find((c) => c.id === device) : cams.length === 1 ? cams[0] : undefined;
+  if (!cam) return null;
+  const started = Date.parse(parsed(data.data)?.event?.ding?.created_at ?? '');
+  return { cam, kind, at: Number.isFinite(started) ? started : null, ringId: idIn(data.data, 'ding') };
+}
+/** Names only, two levels deep: the values hold ids and addresses. */
+function fieldsOf(data: Record<string, string> = {}) {
+  return Object.entries(data).map(([k, v]) => { const o = parsed(v); return o && typeof o === 'object' ? `${k}{${Object.entries(o).map(([a, b]) => (b && typeof b === 'object' ? `${a}{${Object.keys(b).join(' ')}}` : a)).join(' ')}}` : k; }).join(', ').slice(0, 500);
 }
 
 /** Ring's own push (seconds, not the ~1 min of the event list). Registration is logged step by step, and one that never
  * gets ready is torn down and tried again: 1 min, doubling to an hour. */
-export function startPush(api: RingApi, raw: RingCamera[], log: Log, o: { readyMs?: number; firstRetryMs?: number } = {}) {
-  let delay = o.firstRetryMs ?? 60_000, attempt = 0, stopped = false, timer: NodeJS.Timeout | undefined;
+export function startPush(api: RingApi, raw: RingCamera[], log: Log, o: { readyMs?: number; firstRetryMs?: number; cams?: RingCameraSource[] } = {}) {
+  let readyAt = 0, delay = o.firstRetryMs ?? 60_000, attempt = 0, stopped = false, timer: NodeJS.Timeout | undefined;
   const go = async () => {
     if (stopped) return;
     attempt++;
@@ -312,13 +340,13 @@ export function startPush(api: RingApi, raw: RingCamera[], log: Log, o: { readyM
     const done: Promise<void> = (api as any).registerPushReceiver(raw, [])
       .catch((e: Error) => log(`Ring push: registration failed: ${friendlyRingError(e)}`));
     const pr = (api as any).pushReceiver;   // set before registerPushReceiver's first await
-    instrumentPush(pr, log);
+    instrumentPush(pr, log, o.cams, () => readyAt);
     const ready = await Promise.race([
       pr?.whenReady ? pr.whenReady.then(() => true, () => false) : done.then(() => false),
       new Promise<boolean>((r) => { const t = setTimeout(() => r(false), o.readyMs ?? 90_000); t.unref?.(); }),
     ]);
     if (stopped) return;
-    if (ready) { log('Ring push: ready; rings and motion should now arrive in seconds ("via push" in this log)'); return; }
+    if (ready) { readyAt = Date.now(); log('Ring push: ready; rings and motion should now arrive in seconds ("via push" in this log)'); return; }
     log(`Ring push: not ready after ${Math.round((o.readyMs ?? 90_000) / 1000)} s; trying again in ${minutes(delay)}`);
     try { pr?.whenReady?.catch(() => {}); pr?.destroy?.(); } catch { /* already gone */ }
     timer = setTimeout(go, delay);

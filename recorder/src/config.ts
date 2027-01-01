@@ -24,6 +24,10 @@ export const paths = {
   lockTest: join(SECRETS, 'lock-test.log'),
   doorSwitch: join(SECRETS, 'door-unlock.json'),
   smartrent: join(SECRETS, 'smartrent-session.json'),
+  /** There while a door unlocked by Porch waits to be locked again. */
+  relock: join(SECRETS, 'relock.json'),
+  lockBattery: join(SECRETS, 'lock-battery.json'),
+  doorbellBattery: join(SECRETS, 'doorbell-battery.json'),
   log: join(SECRETS, 'recorder.log'),
   tmp: join(ROOT, 'clips'),
 };

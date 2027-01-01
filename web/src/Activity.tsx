@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { useDayEvents, useFileUrl, useNow, useStorageStatus, fmtBytes, useOffline, useAfter, type Live, type FileUrl } from './data';
+import { useDayEvents, useFileUrl, useNow, useStorageStatus, fmtBytes, useNet, useOffline, useAfter, type Live, type FileUrl } from './data';
 import { followToday, listState, type ListState } from './states';
 import { AlertsCard } from './AlertsCard';
 import type { Synced } from './push';
@@ -18,8 +18,9 @@ import { visitColor, whoIn } from './colors';
 import { kindName, titleOf } from './visits';
 
 export function recorderState(s: RecorderStatus | null, now: number) {
-  if (!s) return { online: false, since: null as number | null };
-  return { online: now - s.at < RECORDER_STALE_MS, since: s.at };
+  if (!s) return { online: false, since: null as number | null, trouble: null };
+  const online = now - s.at < RECORDER_STALE_MS;
+  return { online, since: s.at, /** Runs, but can't see who comes by. */ trouble: online && s.ringOk === false ? s.lastError ?? "Can't reach Ring" : null };
 }
 
 export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToInstall }: {
@@ -37,7 +38,9 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
   const offline = useOffline(ev.fromCache || st.fromCache);
   const list = listState(events, ev.error, ev.fromCache, offline);
   const slow = useAfter(list === 'loading', 10_000);
-  const [sel, setSel] = useState<string | null>(() => new URLSearchParams(location.search).get('e'));
+  const [asked] = useState(() => new URLSearchParams(location.search).get('e'));
+  const [sel, setSel] = useState<string | null>(asked);
+  const checking = useNet(st.fromCache) === 'checking';
   const cur = useMemo(() => events?.find((e) => e.id === sel) ?? events?.[0] ?? null, [events, sel]);
   const rec = recorderState(status, now);
   const cam = status?.cameras?.[0];
@@ -48,10 +51,11 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
   const colorOf = (e: PorchEvent) => visitColor(whoIn(e, people), colors);
   const [still, setStill] = useState<SnapDoc | null>(null);
 
-  // A push opened the app with ?e=<id>: jump to that event's day.
+  // A push opened the app with ?e=<id>: jump to that event's day. Once: coming back to this tab later shows the latest.
   useEffect(() => {
-    const id = new URLSearchParams(location.search).get('e');
-    const m = id?.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+    const u = new URL(location.href);
+    if (u.searchParams.has('e')) { u.searchParams.delete('e'); history.replaceState(null, '', u); }
+    const m = asked?.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
     if (m) setDay(startOfDay(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6])));
   }, []);
 
@@ -63,8 +67,8 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
           <div>
             <h1>{cam?.name ?? 'Front Door'}</h1>
             <div className="st" data-testid="recorder-state">
-              <span className={`dot ${offline || !st.loaded ? 'idle' : rec.online ? 'ok' : 'bad'}`} />
-              {offline ? 'No connection' : !st.loaded ? 'Checking…' : rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
+              <span className={`dot ${offline || !st.loaded || (checking && !rec.online) ? 'idle' : rec.online && !rec.trouble ? 'ok' : 'bad'}`} />
+              {offline ? 'No connection' : !st.loaded || (checking && !rec.online) ? 'Checking…' : rec.trouble ? rec.trouble : rec.online ? `Recorder on${cam?.battery != null ? ` · Battery ${cam.battery}%` : cam?.wired ? ' · Wired' : ''}` : 'Recorder offline'}
               {mode === 'home' && <span className="modechip">Home</span>}
               {mode === 'disarmed' && <span className="modechip">Motion off</span>}
             </div>
@@ -87,7 +91,13 @@ export function Activity({ door, status: st, onLive, uid, alerts, push, onHowToI
         </div>
       )}
       {/* This phone's own outage isn't the PC's: no red banner while offline, on a load error, or before anything loaded. */}
-      {!offline && !st.error && !rec.online && st.loaded && (status || !st.fromCache) && (
+      {!offline && rec.trouble && (
+        <div className="banner" role="alert"><b>{rec.trouble}.</b> New visits won't show here until the home PC can read Ring again.</div>
+      )}
+      {asked && sel === asked && list !== 'loading' && !events?.some((e) => e.id === asked) && (
+        <div className="offbar" data-testid="gone-bar"><span>That visit isn't here{events?.length ? '. Showing the latest one.' : '.'}</span></div>
+      )}
+      {!offline && !checking && !st.error && !rec.online && st.loaded && (status || !st.fromCache) && (
         <div className="banner" role="alert">
           <b>{rec.since ? `PC recorder offline since ${clock(rec.since)}${now - rec.since > 86_400_000 ? ` ${weekday(rec.since)}` : ''}.` : 'The PC recorder has never checked in.'}</b>{' '}
           Ring still alerts, but new visits won't be saved until it's back.

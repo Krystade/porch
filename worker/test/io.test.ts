@@ -72,10 +72,10 @@ describe('Firestore REST', () => {
 
 describe('HTTP', () => {
   it('answers GET / with ok and nothing else', async () => {
-    const r = await worker.fetch(new Request('https://w.test/'), {} as never);
+    const r = await worker.fetch(new Request('https://w.test/'));
     expect([r.status, await r.text()]).toEqual([200, 'ok']);
-    expect((await worker.fetch(new Request('https://w.test/notify', { method: 'POST' }), {} as never)).status).toBe(404);
-    expect((await worker.fetch(new Request('https://w.test/status'), {} as never)).status).toBe(404);
+    expect((await worker.fetch(new Request('https://w.test/notify', { method: 'POST' }))).status).toBe(404);
+    expect((await worker.fetch(new Request('https://w.test/status'))).status).toBe(404);
   });
 });
 

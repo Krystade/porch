@@ -136,6 +136,17 @@ export async function optional(what: string, step: () => unknown, log: Log): Pro
   catch (e) { log(`${what} failed (the door is still watched): ${(e as Error)?.stack ?? e}`); return false; }
 }
 
+/** A start-up that fails or hangs half way must end the process, so its keeper starts it again: guardProcess alone would
+ * keep it alive doing nothing. Returns what to call once everything is up. */
+export function startOrExit(log: Log, o: { ms?: number; proc?: EventEmitter; exit?: (code: number) => void } = {}): () => void {
+  const proc = o.proc ?? process, exit = o.exit ?? ((c: number) => process.exit(c));
+  const end = (why: string) => { log(`start-up ${why}, exiting to start again`); exit(1); };
+  const failed = (e: unknown) => end(`failed (${(e as Error)?.message ?? e})`);
+  const timer = setTimeout(() => end('took too long'), o.ms ?? 3 * 60_000);
+  proc.on('uncaughtException', failed);
+  return () => { clearTimeout(timer); proc.off('uncaughtException', failed); };
+}
+
 /** Retries a write that failed for a passing reason (network blip, Firestore busy). `stop` says which errors are final. */
 export async function retry<T>(f: () => Promise<T>, o: { delays?: number[]; stop?: (e: unknown) => boolean; wait?: (ms: number) => Promise<void> } = {}): Promise<T> {
   const delays = o.delays ?? [1000, 4000, 15_000];

@@ -1,5 +1,6 @@
 // The always-on recorder: Ring doorbells → Porch. The Scheduled Task "PorchRecorder" (install-task.ps1) keeps it running,
 // hidden, from startup, signed in or not (recorder-keep.ts). New code: npm -w recorder run recorder-update
+import { BatteryWatch } from './battery.ts';
 import { join } from 'node:path';
 import { loadConfig, paths, type Config } from './config.ts';
 import { Store } from './store.ts';
@@ -82,8 +83,10 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
   // The heartbeat is the app's "Recorder on". It also says whether Ring answers and Live works (see RecorderStatus).
   const live = { ok: true, failedAt: null as number | null };
   const beatFailed = rateLimited(log);
+  const doorbellBattery = new BatteryWatch(paths.doorbellBattery, (v) => pusher.notify({ kind: 'battery', title: `Doorbell battery at ${v}%`, body: 'Charge it, or rings, clips and the door unlock stop.', url: cfg.appUrl ?? '/porch/', tag: 'doorbell-battery' }));
   const beat = async () => {
     const cameras = await Promise.all(cams.map(async (c) => ({ id: c.id, name: c.name, ...(await c.health().catch(() => ({}))) })));
+    void doorbellBattery.see((cameras[0] as { battery?: number | null } | undefined)?.battery).catch((e) => log(`doorbell battery: ${(e as Error).message}`));
     await store.heartbeat({ cameras, pid: process.pid, startedAt, ...link.status(live) });
   };
   const heartbeat = () => beat().catch((e) => { beatFailed('beat', `heartbeat failed: ${(e as Error).message}`); });

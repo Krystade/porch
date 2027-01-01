@@ -1,4 +1,5 @@
-// Which phone is a resident's? Compares Wi-Fi joins with the visits where Ring named only them.
+// Which phone is a resident's? Compares Wi-Fi joins with the visits where only they were recognized, by our own face
+// groups or by Ring (whose names end with its plan).
 //   npm -w recorder run phone-guess
 import { existsSync, readFileSync } from 'node:fs';
 import { loadConfig, paths } from './config.ts';
@@ -13,8 +14,11 @@ const all = loadResidents(), known = new Set(all.filter((r) => r.phone.mac).map(
 const cfg = loadConfig();
 const store = new Store({ projectId: cfg.projectId, bucket: cfg.bucket, serviceAccountFile: paths.serviceAccount });
 const events = (await store.db.collection('events').where('at', '>=', joins[0].at).get()).docs.map((d) => d.data() as EventDoc);
+const people = new Map((await store.db.collection('people').get()).docs.filter((d) => d.get('gone') !== true).map((d) => [d.id, d.get('name') as string | undefined]));
+/** Our own groups first; someone unnamed in the picture means it wasn't only them. */
+const onlyOne = (e: EventDoc) => (e.people?.length ? (e.people.length === 1 ? people.get(e.people[0]) : undefined) : e.names?.length === 1 ? e.names[0] : undefined);
 for (const r of all.filter((x) => !x.phone.mac)) {
-  const visits = events.filter((e) => e.names?.length === 1 && e.names[0] === r.name).map((e) => e.at);
+  const visits = events.filter((e) => onlyOne(e) === r.name).map((e) => e.at);
   const near = joinsNear(visits, joins.filter((j) => !known.has(j.mac))).slice(0, 4);
   console.log(`${r.name}: ${visits.length} visit(s) since logging began. ${near.map((n) => `${n.mac} (${joins.findLast((j) => j.mac === n.mac)!.ip}) joined around ${n.visits}`).join(', ') || 'No phone joined around them.'}`);
 }

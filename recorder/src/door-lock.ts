@@ -17,6 +17,8 @@ export interface DoorLockDeps {
   state?: (locked: boolean | null, who?: string) => void;
   /** How long after unlocking a door that's still unlocked is worth an alert. */
   remindMs?: number;
+  /** How long until an alert about a door that isn't surely locked is tried again after reaching nobody. */
+  againMs?: number;
 }
 export class DoorLock {
   private ready: Promise<Line | null> | null = null;
@@ -63,7 +65,7 @@ export class DoorLock {
     this.d.state?.(ok ? false : sent ? null : await this.d.locked().catch(() => null), ok ? name : undefined);
     await this.tell(ok ? 'Front door unlocked' : sent ? 'Front door may be unlocked' : "Couldn't unlock the front door",
       ok ? (button ? 'With the button in Porch.' : how === 'time' ? `For ${name}: face matched during an access time.` : `For ${name}: face and phone matched.`)
-        : sent ? `The lock didn't confirm it opened${button ? '' : ` for ${name}`}. Check that it's locked.` : button ? "The lock isn't answering. Use the code." : `${name} is at the door. Use the code.`);
+        : sent ? `The lock didn't confirm it opened${button ? '' : ` for ${name}`}. Check that it's locked.` : button ? "The lock isn't answering. Use the code." : `${name} is at the door. Use the code.`, sent && !ok);
     if (sent) setTimeout(() => void this.remind(), this.d.remindMs ?? 5 * 60_000).unref?.();
     return opened ? 'opened' : ok ? 'already' : null;
   }
@@ -78,23 +80,27 @@ export class DoorLock {
     const ok = await relock(this.d.connect, this.d.log) || await this.d.locked().catch(() => null) === true;
     this.d.log(ok ? `LOCKED AGAIN, ${((Date.now() - t) / 1000).toFixed(1)} s after deciding to` : 'COULD NOT LOCK');
     this.d.state?.(ok ? true : null);
-    if (!ok || !button) await this.tell(ok ? 'Front door locked again' : "Couldn't lock the front door", ok ? 'Nobody in view for 15 seconds.' : 'Lock it by hand.');
+    if (!ok || !button) await this.tell(ok ? 'Front door locked again' : "Couldn't lock the front door", ok ? 'Nobody in view for 15 seconds.' : 'Lock it by hand.', !ok);
     return ok;
   }
   /** The camera never showed a shut door with nobody there. */
   async notLocking() {
     if (await this.d.locked().catch(() => null) === true) return;
     this.d.log('never saw a shut door with nobody there: not locking');
-    await this.tell('Front door is still unlocked', "It didn't lock itself: the door looked open, or someone was there.");
+    await this.tell('Front door is still unlocked', "It didn't lock itself: the door looked open, or someone was there.", true);
   }
   private async remind() {
     const locked = await this.d.locked().catch(() => null);
     if (locked === true) return;
     this.d.log(`5 min later: ${locked === false ? 'still unlocked' : 'lock state unknown'}`);
-    await this.tell(locked === false ? 'Front door still unlocked' : 'Is the front door locked?', locked === false ? 'It was unlocked and never locked again.' : "SmartRent isn't answering, so check the door.");
+    await this.tell(locked === false ? 'Front door still unlocked' : 'Is the front door locked?', locked === false ? 'It was unlocked and never locked again.' : "SmartRent isn't answering, so check the door.", true);
   }
-  private async tell(title: string, body: string) {
+  /** `must`: the door may be unlocked, so with no internet it's tried again, for up to half an hour or until it's locked. */
+  private async tell(title: string, body: string, must = false, left = 30) {
     const n = await this.d.alert(title, body).catch((e) => { this.d.log(`alert failed: ${(e as Error).message}`); return 0; });
     this.d.log(`alert "${title}": ${n} phone(s)`);
+    if (must && !n && left > 0) setTimeout(async () => {
+      if (await this.d.locked().catch(() => null) !== true) await this.tell(title, body, true, left - 1);
+    }, this.d.againMs ?? 60_000).unref?.();
   }
 }

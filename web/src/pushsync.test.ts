@@ -82,6 +82,13 @@ describe('switches from a tap', () => {
   });
 });
 
+it('"Porch offline" alone keeps the phone signed up', async () => {
+  const f = fake({ sub: null });
+  const only = { ...NO_PREFS, offlineAlerts: true };
+  expect(await applyPrefs(f.env, only)).toMatchObject({ state: 'on', prefs: only, optOut: false });
+  expect(await resync(f.env)).toMatchObject({ state: 'on', prefs: only });
+});
+
 describe('re-sync with no signal', () => {
   it('does not wait on the refresh write (offline it never settles), so the switches still load', async () => {
     const f = fake({ sub: 'https://push.example/a', docs: { 'id:https://push.example/a': RINGS_ONLY } });

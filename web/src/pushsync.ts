@@ -9,7 +9,7 @@ export interface Prefs { rings: boolean; motion: boolean; peopleOnly: boolean; n
 export const NEAR_LINE = 0.85, LINE_MIN = 0.6, LINE_MAX = 0.95;
 export const NO_PREFS: Prefs = { rings: false, motion: false, peopleOnly: false, nearOnly: false, packages: false, summary: false, offlineAlerts: false };
 export const RINGS_ONLY: Prefs = { ...NO_PREFS, rings: true };
-export const anyOn = (p?: Prefs | null) => !!p && (p.rings || p.motion || p.packages || p.summary);
+export const anyOn = (p?: Prefs | null) => !!p && (p.rings || p.motion || p.packages || p.summary || p.offlineAlerts);
 
 export interface SubJSON { endpoint: string; keys: { p256dh: string; auth: string } }
 export interface SubLike { endpoint: string; toJSON(): unknown; unsubscribe(): Promise<boolean> }

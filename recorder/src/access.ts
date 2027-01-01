@@ -13,5 +13,16 @@ export function covers(a: AccessTime, now: Date): boolean {
   if (a.from < a.to) return a.days.includes(day) && m >= a.from && m < a.to;
   return (a.days.includes(day) && m >= a.from) || (a.days.includes((day + 6) % 7) && m < a.to);
 }
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const clock = (m: number) => `${Math.floor(m / 60) % 12 || 12}:${String(m % 60).padStart(2, '0')} ${m < 720 ? 'AM' : 'PM'}`;
+export const accessLabel = (a: AccessTime) => `${a.days.length === 7 ? 'Every day' : [...a.days].sort().map((d) => DAYS[d]).join(', ')}, ${clock(a.from)} to ${clock(a.to)}`;
+/** The times that now let someone in who couldn't before: new, switched on, longer, other days or more people. */
+export function opened(before: Map<string, AccessTime>, now: Map<string, AccessTime>): AccessTime[] {
+  return [...now].filter(([id, a]) => {
+    const b = before.get(id);
+    if (!a.on || !a.people.length || !a.days.length) return false;
+    return !b?.on || b.from !== a.from || b.to !== a.to || a.days.some((d) => !b.days.includes(d)) || a.people.some((p) => !b.people.includes(p));
+  }).map(([, a]) => a);
+}
 /** The ids of everyone who may come in by face alone right now. */
 export const allowedNow = (list: AccessTime[], now: Date) => new Set(list.filter((a) => covers(a, now)).flatMap((a) => a.people));

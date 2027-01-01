@@ -79,6 +79,21 @@ export function useOffline(fromCache: boolean, graceMs = 4000) {
   return !online || stale;
 }
 
+/** Whether an old answer may be taken at face value. checking: it's the saved copy, or the app only just came back to the
+ * front and iOS had cut its connection, so a PC that is fine would look dead for a moment. */
+export type Net = 'ok' | 'checking' | 'offline';
+export function useNet(fromCache: boolean, settleMs = 6000): Net {
+  const offline = useOffline(fromCache);
+  const [woke, setWoke] = useState(false);
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout>;
+    const vis = () => { clearTimeout(t); if (document.hidden) return; setWoke(true); t = setTimeout(() => setWoke(false), settleMs); };
+    document.addEventListener('visibilitychange', vis);
+    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', vis); };
+  }, [settleMs]);
+  return offline ? 'offline' : fromCache || woke ? 'checking' : 'ok';
+}
+
 /** True once `on` has stayed true for `ms` (for "still loading" hints). */
 export function useAfter(on: boolean, ms: number) {
   const [late, setLate] = useState(false);

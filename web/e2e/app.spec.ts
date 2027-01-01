@@ -601,13 +601,46 @@ test('the front door: two taps or a hold ask the PC to unlock, its answer shows,
   await answer(id, 'failed');
   await expect(page.getByTestId('door-row')).toContainText("didn't confirm");
   await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('switch', { name: /Unlock when I get home/ }).click();
+  await page.getByRole('switch', { name: /Unlock on arrival/ }).click();
   id = await asked('auto-off');
   await answer(id, 'ok', { auto: { booleanValue: false } });
-  await expect(page.getByRole('switch', { name: /Unlock when I get home/ })).toHaveAttribute('aria-checked', 'false');
+  await expect(page.getByRole('switch', { name: /Unlock on arrival/ })).toHaveAttribute('aria-checked', 'false');
   await patch({ at: { integerValue: '1000' } });   // the PC went quiet
   await page.getByRole('button', { name: 'Activity' }).click();
   await expect(page.getByTestId('door-bar').getByRole('button')).toBeDisabled();
+});
+
+test('an alert opens its visit once, and one that is gone says so', async ({ page }) => {
+  await login(page);
+  await expect(page.getByTestId('event-row').first()).toBeVisible();
+  await page.goto('./?e=20200102-030405000-1');
+  await expect(page.getByTestId('gone-bar')).toContainText("That visit isn't here");
+  expect(page.url()).not.toContain('e=');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Activity' }).click();
+  await expect(page.getByTestId('day-title')).toContainText('Today');
+  await expect(page.getByTestId('gone-bar')).toHaveCount(0);
+});
+
+test('what the door is doing, and trouble reaching Ring, show in the app', async ({ page, request }) => {
+  const patch = (path: string, fields: Record<string, unknown>) => request.patch(`${FS}/${path}?${Object.keys(fields).map((k) => `updateMask.fieldPaths=${k}`).join('&')}`, { headers: OWNER, data: { fields } });
+  await patch('status/door', { at: { integerValue: String(Date.now()) }, locked: { booleanValue: true }, auto: { booleanValue: true }, hears: { booleanValue: true }, doing: { nullValue: null }, who: { arrayValue: { values: [{ stringValue: 'Sam' }] } } });
+  await login(page);
+  const bar = page.getByTestId('door-bar');
+  await expect(bar).toContainText('Unlocks for Sam on arrival');
+  await patch('status/door', { doing: { stringValue: 'looking' } });
+  await expect(bar).toContainText('Looking for a face');
+  await patch('status/door', { doing: { stringValue: 'unlocking' } });
+  await expect(bar).toContainText('Unlocking');
+  await expect(bar.getByRole('button')).toBeDisabled();
+  await patch('status/door', { doing: { nullValue: null }, hears: { booleanValue: false } });
+  await expect(bar).toContainText('Lock not answering');
+  await patch('status/door', { hears: { booleanValue: true } });
+  await patch('status/recorder', { at: { integerValue: String(Date.now()) }, ringOk: { booleanValue: false }, lastError: { stringValue: 'Ring sign-in needed' } });
+  await expect(page.getByTestId('recorder-state')).toHaveText('Ring sign-in needed');
+  await expect(page.getByRole('alert')).toContainText("New visits won't show here");
+  await patch('status/recorder', { ringOk: { booleanValue: true }, lastError: { nullValue: null } });
+  await expect(page.getByTestId('recorder-state')).toContainText('Recorder on');
 });
 
 test('sort faces: select all and a person, undo, drag one, a new name, delete', async ({ page, request }) => {

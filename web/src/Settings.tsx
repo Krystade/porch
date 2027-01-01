@@ -3,12 +3,13 @@ import { countPhones, savePrefs, sendTestAlert, syncPush, NO_PREFS, type Prefs, 
 import { justTurnedOn, type AlertsWriter } from './pushsync';
 import { testAlertMessage, type TestOutcome } from './testalert';
 import { recorderState } from './Activity';
-import { useNow, useStorageStatus, fmtBytes, useMode, MODES, signOutHere, type Live } from './data';
+import { useNow, useNet, useStorageStatus, fmtBytes, useMode, MODES, signOutHere, type Live } from './data';
 import { ago } from './time';
 import { phonesLabel } from './states';
 import { AccessSettings } from './AccessSettings';
 import { MotionAlerts } from './MotionAlerts';
 import type { DoorCtl } from './DoorControls';
+import { whoFor } from './door';
 import type { RecorderStatus } from './types';
 
 export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }: {
@@ -52,7 +53,7 @@ export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }
     try { setTest(await sendTestAlert(uid, id)); }
     catch (e) { setTest({ s: 'error', why: (e as { code?: string }).code }); }
   }
-  const rec = recorderState(status, now);
+  const rec = recorderState(status, now), net = useNet(st.fromCache);
   const cam = status?.cameras?.[0];
   const stor = useStorageStatus();
   const [mode, setMode] = useMode();
@@ -73,11 +74,11 @@ export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }
       {door.view && (<>
         <div className="glabel">Front door</div>
         <div className="group" data-testid="door-settings">
-          <Switch label="Unlock when I get home" sub="Needs your phone to arrive and your face at the door" on={door.view.auto} disabled={!door.view.online || !!door.busy}
+          <Switch label="Unlock on arrival" sub={`${door.who?.length ? `For ${whoFor(door.who)}: their phone` : 'Needs your phone'} arrives, then ${door.who?.length ? 'their' : 'your'} face at the door`} on={door.view.auto} disabled={!door.view.online || !!door.busy}
             onClick={() => door.ask(door.view!.auto ? 'auto-off' : 'auto-on')} />
           {door.view.last && <Line k="Last unlocked" v={door.view.last} />}
         </div>
-        {(door.err || !door.view.online) && <p className={`note ${door.err ? 'err' : ''}`} role="status">{door.err ?? "The home PC isn't answering for the door."}</p>}
+        {(door.err || (!door.view.online && !door.view.title.startsWith('Checking'))) && <p className={`note ${door.err ? 'err' : ''}`} role="status">{door.err ?? (door.view.title === 'No connection' ? 'No connection.' : "The home PC isn't answering for the door.")}</p>}
         <AccessSettings now={now} />
       </>)}
       <div className="glabel">Alerts on this phone</div>
@@ -107,7 +108,7 @@ export function Settings({ door, uid, status: st, alerts, push, onHowToInstall }
       <p className="note" data-testid="phones">{phonesLabel(phones)}{!on && support === 'ok' && phones != null ? ' This one is off.' : ''}</p>
       <div className="glabel">Recorder (the home PC)</div>
       <div className="group">
-        <Line k="Status" v={rec.online ? 'On' : 'Offline'} tone={rec.online ? 'ok' : 'bad'} />
+        <Line k="Status" v={rec.online ? (rec.trouble ?? 'On') : net === 'checking' ? 'Checking…' : net === 'offline' ? 'No connection' : 'Offline'} tone={rec.online ? (rec.trouble ? 'bad' : 'ok') : net === 'ok' ? 'bad' : undefined} />
         <Line k="Last check-in" v={status ? ago(status.at, now) : st.error || st.fromCache ? 'unknown' : 'never'} />
         {cam?.model && <Line k="Doorbell" v={cam.model} />}
         {cam && <Line k="Power" v={cam.wired ? 'Wired' : cam.battery != null ? `Battery ${cam.battery}%` : 'Unknown'} />}

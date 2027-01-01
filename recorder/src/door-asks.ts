@@ -1,6 +1,7 @@
 // The button and switch in the app: the phone writes door/do = {do, by, id}, and door/check while the app is open.
 // The PC acts on it and answers with the request's id in status/door.
 import type { Firestore } from 'firebase-admin/firestore';
+import { keepListening } from './listening.ts';
 
 export type DoorAnswer = 'ok' | 'failed' | 'busy' | 'late' | 'no-phones';
 export interface DoorAskDeps {
@@ -12,6 +13,8 @@ export interface DoorAskDeps {
   busy: () => boolean;
   answer: (id: string, r: DoorAnswer) => Promise<unknown>;
   log: (m: string) => void;
+  /** Whether requests from the app get here at all. */
+  hears?: (ok: boolean) => void;
 }
 /** Older than this, nobody is standing there waiting any more. */
 export const ASK_MAX_AGE_MS = 20_000;
@@ -29,7 +32,7 @@ export async function handleDoorAsk(what: unknown, ageMs: number, d: DoorAskDeps
 /** Answers each request once. Its age is by Firestore's clock alone, so a wrong clock on the phone or PC doesn't matter. */
 export function serveDoorAsks(db: Firestore, d: DoorAskDeps) {
   const seen = new Map<string, unknown>();
-  return db.collection('door').onSnapshot((snap) => {
+  return keepListening(db.collection('door'), (snap) => {
     for (const ch of snap.docChanges()) {
       const { do: what, id } = ch.doc.data();
       if (ch.type === 'removed' || typeof id !== 'string' || seen.get(ch.doc.id) === id) continue;
@@ -38,5 +41,5 @@ export function serveDoorAsks(db: Firestore, d: DoorAskDeps) {
         .catch((e): DoorAnswer => { d.log(`${String(what)} from Porch failed: ${(e as Error).message}`); return 'failed'; })
         .then((r) => (r && what !== 'check' ? d.answer(id, r) : undefined));
     }
-  }, (e) => d.log(`door requests can't be heard: ${e.message}`));
+  }, { log: d.log, what: 'door requests', changed: d.hears });
 }

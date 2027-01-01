@@ -375,8 +375,8 @@ export class Recorder {
     if (kind === 'ring') this.lastNear.set(camera, at);
     else this.alertNear(id, camera, at, u.unusual);
     const last = this.lastPush.get(camera) ?? 0;
-    this.lastPush.set(camera, this.now());
     if (kind === 'motion' && this.now() - last < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push motion ${id}: merged with the alert ${Math.round((this.now() - last) / 1000)} s ago`); return; }
+    this.lastPush.set(camera, this.now());
     if (kind === 'motion' && person) this.pushPerson(id, camera, at, null);
     const title = kind === 'ring' ? (u.unusual ? 'Someone rang — unusual for this time' : 'Someone rang') : (u.unusual ? 'Unusual activity at the door' : 'Motion at the door');
     // A ring alert opens Live, already connecting, so you can answer with Talk.

@@ -1,0 +1,41 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { afterAll, expect, test, vi } from 'vitest';
+import { noteRelock, RELOCK_FRESH_MS, relockDone, relockLeft } from '../src/relock-note.ts';
+import { DoorLock } from '../src/door-lock.ts';
+import { startOrExit } from '../src/ops.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'porch-relock-')), f = join(dir, 'relock.json');
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+test('an unlock nobody followed by locking is picked up after a restart; an old or unreadable note only leads to a question', () => {
+  expect(relockLeft(0, f)).toBeNull();
+  noteRelock(1000, f);
+  expect([relockLeft(1000, f), relockLeft(1000 + RELOCK_FRESH_MS - 1, f), relockLeft(1000 + RELOCK_FRESH_MS, f), relockLeft(0, f)]).toEqual(['lock', 'lock', 'tell', 'tell']);
+  writeFileSync(f, '{"at":');
+  expect(relockLeft(1000, f)).toBe('tell');
+  noteRelock(5, f); noteRelock(6, f); relockDone(f);
+  expect([relockLeft(6, f), existsSync(`${f}.bak`)]).toEqual([null, false]);
+});
+test('an alert that the door is not locked is tried again until a phone gets it, and not once it is locked', async () => {
+  for (const [lockedLater, want] of [[false, 3], [true, 1]] as const) {
+    let asked = 0; const tries: string[] = [];
+    const lock = new DoorLock({ enabled: () => true, log: () => {}, againMs: 1, connect: async () => { throw new Error('no internet'); },
+      locked: async () => (asked++ ? lockedLater : false), alert: async (t) => { tries.push(t); if (tries.length < 3) throw new Error('no internet'); return 1; } });
+    await lock.notLocking();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(tries).toEqual(Array(want).fill('Front door is still unlocked'));
+  }
+});
+test('a start-up that fails or hangs ends the process; one that finished does not', () => {
+  vi.useFakeTimers();
+  const go = () => { const proc = new EventEmitter(), codes: number[] = []; return { proc, codes, done: startOrExit(() => {}, { proc, exit: (c) => codes.push(c), ms: 1000 }) }; };
+  const failed = go(); failed.proc.emit('uncaughtException', new Error('no'));
+  expect(failed.codes).toEqual([1]);
+  const hung = go(); vi.advanceTimersByTime(1000);
+  expect(hung.codes).toEqual([1]);
+  const fine = go(); fine.done(); vi.advanceTimersByTime(5000); fine.proc.emit('uncaughtException', new Error('later'));
+  expect(fine.codes).toEqual([]);
+  vi.useRealTimers();
+});
