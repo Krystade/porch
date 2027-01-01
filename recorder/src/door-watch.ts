@@ -16,10 +16,11 @@ import { accessToken, doorSwitch, setSwitch } from './door-switch.ts';
 import { type Frame, faceEngine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
 import { LiveVideo } from './live-video.ts';
+import { LINES, NearWatch, lineOf, small } from './near-door.ts';
 import { fileLog, guardProcess, readSaved, singleInstance, writeAtomic } from './ops.ts';
 import { servePeople } from './people-book.ts';
 import { watchJoins, watchPhone } from './phone-watch.ts';
-import { Pusher, vapidSender } from './push.ts';
+import { Pusher, vapidSender, wants } from './push.ts';
 import { DoorDecision, loadResidents } from './residents.ts';
 import { RingLink, findDoorbells, routeRingLogs, startPush } from './ring.ts';
 import { LockLine, lockStatus } from './smartrent.ts';
@@ -28,6 +29,11 @@ import { Store } from './store.ts';
 /** The doorbell runs on a battery: this long per arrival at most. */
 const LOOK_MS = 2 * 60_000;
 const TRIES = 3;
+/** A motion is worth this much video for the unlock, and this much for a "Near the door" alert. */
+const MOTION_MS = 60_000, NEAR_MS = 30_000;
+/** With nobody moving for this long, a call nobody's phone asked for ends: it costs battery, and Ring saves its own clip
+ * of the visit only once the call is over (measured: 103 s after the start with a 60 s call, 28 s without). */
+const QUIET_MS = 5_000;
 /** After an unlock the video stays on until the door is locked again, this long at most. */
 const AFTER_MS = 3 * 60_000;
 /** Faces narrower than this many pixels are skipped. Measured 2026-12-29 at 40 to 60 px: other people reached 0.29 (MATCH is 0.45). */
@@ -91,15 +97,29 @@ interface After { clear: ClearWatch; until: number; state: string; opened: boole
 let after: After | null = null;
 /** Ends the running video call. */
 let hangUp: (() => void) | null = null;
+/** What the running call is for. `unlock`: faces are checked. `stay`: it goes on though nobody moves. `line`: for alerts,
+ * how close is close enough to stop looking. Anything asked for meanwhile is added to it. */
+interface Want { unlock?: boolean; stay?: boolean; line?: number }
+let want = { until: 0, unlock: false, stay: false, line: 0, asks: 0 };
+/** How many of them the last call took in before it ended. */
+let heard = 0;
+function asked(w: Want, ms: number) {
+  want = { until: Math.max(want.until, Date.now() + ms), unlock: want.unlock || !!w.unlock, stay: want.stay || !!w.stay, line: Math.max(want.line, w.line ?? 0), asks: want.asks + 1 };
+  if (w.unlock && !after) lock.prepare();
+}
+/** Tells the recorder how close someone is. */
+const tellNear = (reach: number, seen: number) => void store.db.doc('status/near').set({ reach, seen }).catch((e) => log(`near: not passed on: ${(e as Error).message}`));
+let near = new NearWatch();
 /** Watches the doorbell's video until someone may come in or time is up. `why` starts the clock in the log. */
-async function look(why: string, since: number, ms = LOOK_MS) {
-  if (looking) return;
+async function look(why: string, since: number, ms = LOOK_MS, w: Want = { unlock: true, stay: true }) {
+  if (looking) { if (!after) { near = new NearWatch(); asked(w, ms); } return; }
   looking = true;
-  if (!after) lock.prepare();
-  const until = Date.now() + ms;
+  want = { until: 0, unlock: false, stay: false, line: 0, asks: 0 };
+  asked(w, ms);
   // Ring sometimes ends a call before its first picture: ask again rather than miss the visit.
   try {
-    for (let n = 0; n < TRIES && Date.now() < until; n++) if (await watch(why, since, until - Date.now())) break;
+    // And once more for someone who arrived just as the call was ending.
+    for (let n = 0; n < TRIES && Date.now() < want.until; n++) if (await watch(why, since, want.until - Date.now()) && want.asks === heard) break;
     // A call that drops while the door is unlocked is made again.
     // The button in Porch can start another wait at any point, hence the outer loop.
     while (after && !after.done) {
@@ -112,14 +132,34 @@ async function look(why: string, since: number, ms = LOOK_MS) {
   } finally { after = null; looking = false; if (!opening) lock.release(); opening = false; }
 }
 
-/** One video call. False when it ended without a single picture. */
+/** One video call. False when it ended without a single picture. Before an unlock `want` says when it ends, not `ms`. */
 async function watch(why: string, since: number, ms: number): Promise<boolean> {
   const took = () => `${((Date.now() - since) / 1000).toFixed(1)} s`;
   log(`looking (${why})`);
   let first: Float32Array | null = null;   // the door is still locked, so shut
   let call: any = null, video: LiveVideo | null = null, timer: NodeJS.Timeout | undefined, ask: NodeJS.Timeout | undefined, seen = 0;
+  near = new NearWatch();
   try {
-    let newest: Frame | null = null, viewed = 0, busy = false, checked = 0, faces = 0, best = -1, done = false;
+    let newest: Frame | null = null, viewed = 0, busy = false, checked = 0, faces = 0, best = -1, done = false, lost = 0, told = 0, faceAt = 0, stopped = false;
+    const nearby = (got: Frame[]) => {
+      const now = Date.now();
+      if (video && video.order.lost !== lost) { lost = video.order.lost; near.damaged(now); }
+      const r = near.see(small(got[got.length - 1]), now);
+      // In steps, so a whole visit is a handful of messages. A new visit in the same call starts over.
+      if (r < told) told = 0;
+      if (r < LINES.min || (r < told + 0.05 && !(r >= want.line && told < want.line))) return;
+      if (!told) log(`someone at ${r.toFixed(2)} after ${took()}`);
+      told = r; tellNear(r, now);
+    };
+    /** Whether a call from before any unlock has done its job. */
+    const over = () => {
+      const now = Date.now();
+      if (after) return now >= after.until;
+      if (now >= want.until) return true;
+      if (want.stay || !seen) return false;
+      if (!want.unlock && near.reach >= want.line) return true;
+      return near.quiet(now) >= QUIET_MS && now - faceAt >= QUIET_MS;
+    };
     const check = async () => {
       if (busy) return;
       busy = true;
@@ -127,6 +167,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
         while (newest && !done) {   // always the newest frame: falling behind would mean judging the past
           const f = newest, at = Date.now();
           newest = null;
+          if (!after && !want.unlock) { first ??= viewOf(f); continue; }
           if (after && at - viewed < VIEW_MS) continue;
           checked++;
           const found = (await engine!.detect(f)).filter((q) => q.w >= MIN_FACE);
@@ -138,6 +179,7 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
             continue;
           }
           first ??= viewOf(f);
+          if (found.length) faceAt = at;
           for (const face of found) {
             const r = door.face(await engine!.embed(f, face), at);
             if (!faces++) log(`first face after ${took()}`);
@@ -146,10 +188,11 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
             if (r.open) {
               const real = !once && (r.alone ? !!doorSwitch().lockId : doorSwitch().on);
               log(`${real ? 'UNLOCKING' : 'WOULD HAVE UNLOCKED'} for ${r.name}, ${took()} after ${why}`);
+              want.until = 0;
               if (!real) { done = true; call.stop(); break; }
               opening = true;
               after = { clear: new ClearWatch([first, viewOf(f)]), until: Date.now() + AFTER_MS, state: '', opened: false, done: false };
-              clearTimeout(timer); timer = setTimeout(() => call.stop(), AFTER_MS);
+              clearInterval(timer); timer = setTimeout(() => call.stop(), AFTER_MS);
               const mine = after;
               // Only a door this unlocked is locked again: one that was already unlocked may have been open all along.
               void lock.unlock(r.name!, r.alone ? 'time' : 'phone').catch((e) => { log(`unlock failed: ${(e as Error).message}`); return null; })
@@ -164,17 +207,19 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
     video = new LiveVideo((got) => {
       if (!seen) { clearInterval(ask); log(`first picture after ${took()}`); }
       seen += got.length; newest = got[got.length - 1];
+      if (!after) nearby(got);
       void check();
     }, log);
     call = await cam.liveCall();
     hangUp = () => call.stop();
     const ended = new Promise<void>((r) => call.onCallEnded.subscribe(() => r()));
-    timer = setTimeout(() => call.stop(), ms);
+    timer = after ? setTimeout(() => call.stop(), ms) : setInterval(() => { if (over()) { clearInterval(timer); heard = want.asks; stopped = true; call.stop(); } }, 250);
     video.attach(call);
     // Nothing shows until a full picture arrives; if the opening one is lost, the library only asks again every 4 s.
     if (!seen) ask = setInterval(() => call.requestKeyFrame(), 500);
     await ended;
-    log(`stopped after ${took()}: ${seen} pictures, ${checked} checked, ${faces} faces${faces ? `, best match ${best.toFixed(2)}` : ''}, ${video.order.recovered} late packets saved, ${video.order.lost} lost${done || after ? '' : ', would NOT have unlocked'}`);
+    if (!stopped) heard = want.asks;
+    log(`stopped after ${took()}: ${seen} pictures, ${checked} checked, ${faces} faces${faces ? `, best match ${best.toFixed(2)}` : ''}, ${video.order.recovered} late packets saved, ${video.order.lost} lost, reach ${near.reach.toFixed(2)}${done || !want.unlock || after ? '' : ', would NOT have unlocked'}`);
   } catch (e) { log(`doorbell video failed: ${(e as Error).message}`); }
   finally { hangUp = null; clearTimeout(timer); clearInterval(ask); try { call?.stop(); } catch { /* already over */ } video?.stop(); }
   return seen > 0;
@@ -186,10 +231,22 @@ const phones = residents.filter((r) => r.confirmed).map((r) => watchPhone(r.phon
   door.phone(r.name, at);
   void look(`${r.name}'s phone arrived`, at);
 }));
+/** The furthest line of the phones that want to know who comes near; 0 when none does, or the mode keeps them quiet. */
+async function nearLine() {
+  const [mode, devices] = await Promise.all([store.db.doc('status/mode').get(), store.devices()]);
+  return ['home', 'disarmed'].includes(mode.get('mode')) ? 0 : Math.max(0, ...devices.filter((d) => wants(d, 'near') || wants(d, 'nearPerson')).map(lineOf));
+}
 cam.onEvent((e) => {
-  // Video is worth the battery only if it could end in an unlock: someone's phone just came back, or is still out.
-  if (timed() || door.waiting(Date.now()) || phones.some((p) => p.away())) void look(`the doorbell saw ${e.kind}`, e.at, 60_000);
-  else log(`${e.kind}: nobody just arrived, not looking`);
+  // Video is worth the battery only if it could end in an unlock (someone's phone just came back, or is still out), or
+  // for a phone that wants to know who comes near.
+  const why = `the doorbell saw ${e.kind}`, unlock = timed() || door.waiting(Date.now()) || phones.some((p) => p.away());
+  if (unlock) void look(why, e.at, MOTION_MS, { unlock });
+  // A ring alerts everyone by itself.
+  if (e.kind === 'ring') { if (!unlock) log('ring: nobody just arrived, not looking'); return; }
+  void nearLine().then((line) => {
+    if (line) return look(why, e.at, NEAR_MS, { line });
+    if (!unlock) log('motion: nobody just arrived, not looking');
+  }).catch((err) => log(`who wants near alerts can't be read: ${(err as Error).message}`));
 });
 // The button and the switch in Porch.
 const shutViews: Float32Array[] = existsSync(paths.shutViews) ? JSON.parse(readFileSync(paths.shutViews, 'utf8')).map((v: number[]) => Float32Array.from(v)) : [];

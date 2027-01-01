@@ -521,13 +521,28 @@ test('home-screen app: one tap turns on ring alerts and sends a first test alert
   await page.getByRole('button', { name: 'Settings' }).click();
   await expect(page.getByRole('switch', { name: /Rings/ })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('phones')).toHaveText('1 phone gets alerts.');
-  // "Only near the door" belongs to motion alerts: it shows once they are on, and is saved for this phone.
-  const near = page.getByRole('switch', { name: /Only near the door/ });
-  await expect(near).toHaveCount(0);
-  await page.getByRole('switch', { name: /^Motion/ }).click();
-  await near.click();
-  await expect(near).toHaveAttribute('aria-checked', 'true');
-  await expect.poll(async () => (await (await request.get(`${FS}/members/${by}/devices`, { headers: OWNER })).json()).documents?.[0]?.fields.nearOnly?.booleanValue).toBe(true);
+  // Motion: off, near the door or anything, saved for this phone. Near the door has a line to drag.
+  const saved = async () => { const f = (await (await request.get(`${FS}/members/${by}/devices`, { headers: OWNER })).json()).documents?.[0]?.fields; return [f?.motion?.booleanValue, f?.nearOnly?.booleanValue, f?.nearLine?.doubleValue]; };
+  await expect(page.getByTestId('alerts-group').getByRole('radio', { name: 'Off', exact: true })).toBeChecked();
+  await expect(page.getByRole('button', { name: /^Distance/ })).toHaveCount(0);
+  await page.getByRole('radio', { name: 'Near the door' }).click();
+  await expect.poll(saved).toEqual([true, true, undefined]);
+  await page.getByRole('button', { name: /^Distance/ }).click();
+  const line = page.getByRole('slider', { name: 'How near the door' });
+  await expect(line).toHaveAttribute('aria-valuenow', '85');
+  await expect(line).toHaveAttribute('aria-disabled', 'false');
+  const pic = (await page.locator('.porchpic').boundingBox())!, grip = (await line.boundingBox())!;
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + 22);
+  await page.mouse.down(); await page.mouse.move(grip.x + grip.width / 2, grip.y + 22 - pic.height * 0.15, { steps: 5 }); await page.mouse.up();
+  await expect.poll(saved).toEqual([true, true, 0.7]);
+  await expect(page.locator('.porchpic')).toHaveAttribute('style', /url\(/);
+  await expect(page.getByRole('button', { name: /^Distance/ })).toContainText('Farther');
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await page.getByRole('button', { name: 'Reset' }).click();
+  await expect.poll(saved).toEqual([true, true, 0.85]);
+  await page.getByRole('radio', { name: 'Anything' }).click();
+  await expect.poll(saved).toEqual([true, false, 0.85]);
+  await expect(line).toHaveCount(0);
   await page.getByTestId('test-alert').click();
   await nextRequest();
   await answer('sent', 201);

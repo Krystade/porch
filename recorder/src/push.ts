@@ -11,6 +11,7 @@ const WANTS: Record<PushKind, (d: Device) => boolean> = {
   near: (d) => d.motion && !!d.nearOnly && !d.peopleOnly, nearPerson: (d) => d.motion && !!d.nearOnly && !!d.peopleOnly, package: (d) => !!d.packages, summary: (d) => !!d.summary, unusual: (d) => d.rings || d.motion, knock: (d) => d.rings,
   unlock: () => true,   // every phone with alerts on: nobody opts out of knowing the door opened
 };
+export const wants = (d: Device, kind: PushKind) => WANTS[kind](d);
 export type SendFn = (sub: Device['subscription'], body: string) => Promise<{ statusCode: number }>;
 
 export function vapidSender(keys: { publicKey: string; privateKey: string; subject: string }): SendFn {
@@ -21,9 +22,10 @@ export function vapidSender(keys: { publicKey: string; privateKey: string; subje
 export class Pusher {
   constructor(private store: Store, private send: SendFn, private log: (m: string) => void = () => {}) {}
   /** Sends to every device whose owner wants this kind (or, given `audience`, that kind: an unusual motion goes only to
-   * phones that want motion alerts). Returns how many were sent. `stale` is asked last thing, and true sends nothing. */
-  async notify(p: PushPayload, audience: PushKind = p.kind, stale?: () => boolean): Promise<number> {
-    const devices = (await this.store.devices()).filter(WANTS[audience]);
+   * phones that want motion alerts). Returns how many were sent. `stale` is asked last thing, and true sends nothing.
+   * `only` narrows it further. */
+  async notify(p: PushPayload, audience: PushKind = p.kind, stale?: () => boolean, only: (d: Device) => boolean = () => true): Promise<number> {
+    const devices = (await this.store.devices()).filter((d) => WANTS[audience](d) && only(d));
     if (stale?.()) return 0;
     let sent = 0;
     await Promise.all(devices.map(async (d) => {

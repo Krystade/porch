@@ -101,7 +101,7 @@ describe('unusual activity follows each phone\'s settings', () => {
 
 describe('"Only near the door" phones', () => {
   const people = (o: Record<string, unknown> = {}) => {
-    const s = setup({ clipSeconds: 1, nearDoor: async () => ({ near: verdict, share: 0, left: 0 }), ...o });
+    const s = setup({ clipSeconds: 1, nearDoor: async () => ({ reach: verdict ? 1 : 0.6, left: 0 }), ...o });
     s.device('all', { rings: true, motion: true }); s.device('near', { rings: true, motion: true, nearOnly: true }); s.device('both', { rings: false, motion: true, nearOnly: true, peopleOnly: true });
     s.device('ppl', { rings: false, motion: true, peopleOnly: true });
     return s;
@@ -166,6 +166,47 @@ describe('"Only near the door" phones', () => {
     await settle();
     expect(got(slow.sent)).toContain('near:Someone at the door');
     done(); await slow.rec.idle();
+  });
+  it('hear it from the live video, before there is a clip, and only once', async () => {
+    verdict = true;
+    let done!: () => void;
+    const { sent, rec } = people();
+    const t = Date.now();
+    await rec.handle(camera({ record: async (f: string) => { await new Promise<void>((r) => { done = r; }); copyFileSync(src, f); } }), { kind: 'motion', at: t });
+    await settle(); sent.length = 0;
+    rec.sawNear({ reach: 0.7, seen: t + 10 });
+    await settle(); expect(sent).toEqual([]);   // still in the walkway
+    rec.sawNear({ reach: 0.9, seen: t + 20 });
+    await settle(); expect(got(sent)).toEqual(['near:Someone at the door']);
+    done(); await rec.idle(); await settle();
+    expect(sent).toHaveLength(1);
+  });
+  it('also when the live video was first to hear of the visit, but not from an earlier one', async () => {
+    verdict = false;
+    const t = Date.now();
+    const early = people();
+    early.rec.sawNear({ reach: 0.9, seen: t + 20 });
+    await early.rec.handle(cam(), { kind: 'motion', at: t });
+    await early.rec.idle(); await settle();
+    expect(got(early.sent)).toContain('near:Someone at the door');
+    const old = people();
+    old.rec.sawNear({ reach: 0.9, seen: t - 5_000 });
+    await old.rec.handle(cam(), { kind: 'motion', at: t });
+    await old.rec.idle(); await settle();
+    expect(got(old.sent)).not.toContain('near:Someone at the door');
+  });
+  it('each has its own line, and a parcel on the mat counts at any', async () => {
+    let n = { reach: 0.72, left: 0 };
+    const two = () => { const s = people({ nearDoor: async () => n }); s.device('wide', { rings: false, motion: true, nearOnly: true, nearLine: 0.65 }); return s; };
+    const a = two();
+    await a.rec.handle(cam(), { kind: 'motion', at: Date.now() });
+    await a.rec.idle(); await settle();
+    expect(got(a.sent)).toEqual(['all:Motion at the door', 'wide:Someone at the door']);
+    n = { reach: 0.5, left: 60 };
+    const b = two();
+    await b.rec.handle(cam(), { kind: 'motion', at: Date.now() });
+    await b.rec.idle(); await settle();
+    expect(got(b.sent)).toEqual(['all:Motion at the door', 'near:Someone at the door', 'wide:Someone at the door']);
   });
   it('Home mode keeps them quiet', async () => {
     verdict = true;
@@ -317,8 +358,9 @@ describe('alert order', () => {
   const run = async (slowMs: number) => {
     const { store, sent, rec, device } = setup({ clipSeconds: 5 });
     device('phone', { rings: true, motion: true });
-    const devices = store.devices.bind(store); let first = true;
-    store.devices = async () => { if (first) { first = false; await new Promise((r) => setTimeout(r, slowMs)); } return devices(); };
+    const devices = store.devices.bind(store); let reads = 0;
+    // Both of the motion's alerts are stuck: the plain one and the one for "Near the door" phones.
+    store.devices = async () => { if (reads++ < 2) { await new Promise((r) => setTimeout(r, slowMs)); } return devices(); };
     const cam = camera({ record: () => new Promise((r) => setTimeout(r, 300)) }), at = Date.now();
     const motion = rec.handle(cam, { kind: 'motion', at });
     await new Promise((r) => setTimeout(r, 30));

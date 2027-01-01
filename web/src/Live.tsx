@@ -45,7 +45,7 @@ function useLive(ctl: LiveController) {
 
 interface Pic { at: number; path: string }
 /** Newest hourly still or visit snapshot, whichever is newer. */
-function useLatestPicture(): Pic | null {
+export function useLatestPicture(): Pic | null {
   const [snap, setSnap] = useState<Pic | null>(null);
   const [ev, setEv] = useState<Pic | null>(null);
   useEffect(() => onSnapshot(query(collection(db, 'snaps'), orderBy('at', 'desc'), limit(1)),

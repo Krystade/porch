@@ -74,7 +74,9 @@ export function overKept(kept: { id: string; bytes?: number; keptAt?: number }[]
   }
   return { undo, keptBytes: total };
 }
-export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean; peopleOnly?: boolean; nearOnly?: boolean }
+export interface Device { path: string; uid: string; subscription: { endpoint: string; keys: { p256dh: string; auth: string } }; rings: boolean; motion: boolean; packages?: boolean; summary?: boolean; peopleOnly?: boolean; nearOnly?: boolean;
+  /** How close counts as near for this phone (see near-door.ts). */
+  nearLine?: number }
 
 export class Store {
   readonly db: Firestore;

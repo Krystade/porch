@@ -19,6 +19,7 @@ export const paths = {
   joins: join(SECRETS, 'wifi-joins.log'),
   doorLog: join(SECRETS, 'door-trial.log'),
   doorUpdate: join(SECRETS, 'door-update'),
+  recorderUpdate: join(SECRETS, 'recorder-update'),
   lockStatus: join(SECRETS, 'lock-status.txt'),
   lockTest: join(SECRETS, 'lock-test.log'),
   doorSwitch: join(SECRETS, 'door-unlock.json'),

@@ -1,5 +1,5 @@
-// The always-on recorder: Ring doorbells → Porch. The Scheduled Task "PorchRecorder" (install-task.ps1) runs it hidden
-// at startup, signed in or not, and starts it again within 5 min if it ever exits.
+// The always-on recorder: Ring doorbells → Porch. The Scheduled Task "PorchRecorder" (install-task.ps1) keeps it running,
+// hidden, from startup, signed in or not (recorder-keep.ts). New code: npm -w recorder run recorder-update
 import { join } from 'node:path';
 import { loadConfig, paths, type Config } from './config.ts';
 import { Store } from './store.ts';
@@ -12,6 +12,7 @@ import { scheduleSummary } from './summary.ts';
 import { scheduleSnaps } from './snaps.ts';
 import { listener } from './listen.ts';
 import { nearDoor } from './near-door.ts';
+import { heedKeeper } from './keep-running.ts';
 import { fileLog, guardProcess, optional, rateLimited, setupOrExit, singleInstance, startWithRetry } from './ops.ts';
 
 const log = fileLog(paths.log);
@@ -19,6 +20,9 @@ guardProcess(log);
 
 let stop: (() => Promise<void>) | null = null;
 let stopping = false;
+let busy = () => false;
+// recorder-keep.ts asks for a stop when there is new code; never in the middle of a clip.
+heedKeeper(() => !busy());
 // Windows never sends SIGTERM; SIGBREAK and SIGHUP (console closed) are best-effort. A power cut or `shutdown /t 0`
 // skips them all, which is why each start also closes the clips the last run left unfinished.
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP'] as const) {
@@ -64,6 +68,11 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
   watchMode();
   const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode, nearDoor,
     listen: listener(join(import.meta.dirname, '..', '.models'), log) });
+  busy = () => rec.busy;
+  // What the door watcher sees on the live video, long before the clip is there.
+  const watchNear = () => store.db.doc('status/near').onSnapshot((d) => { if (typeof d.get('reach') === 'number') rec.sawNear({ reach: d.get('reach'), seen: d.get('seen') }); },
+    (e) => { log(`near watch failed: ${e.message}; retrying in 1 min`); setTimeout(watchNear, 60_000); });
+  watchNear();
   stop = () => Promise.race([rec.idle(), new Promise<void>((r) => setTimeout(r, 20_000))]);
 
   const lastBeat = await store.lastHeartbeat().catch(() => null);

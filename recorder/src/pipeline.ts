@@ -4,10 +4,10 @@
 import { mkdirSync, rmSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CameraEvent, CameraSource, EventKind } from './camera.ts';
-import { type Store, type EventDoc, isAlreadyExists } from './store.ts';
-import type { Pusher } from './push.ts';
+import { type Device, type Store, type EventDoc, isAlreadyExists } from './store.ts';
+import { type Pusher, wants } from './push.ts';
 import type { Listen } from './listen.ts';
-import type { NearDoor } from './near-door.ts';
+import { LEFT_CELLS, type NearDoor, lineOf } from './near-door.ts';
 import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 import { retry } from './ops.ts';
@@ -16,7 +16,7 @@ export type Mode = 'home' | 'away' | 'disarmed';
 export interface RecorderOptions {
   /** Hears a saved clip (sound labels; a transcript for rings). */
   listen?: Listen | null;
-  /** Tells from a clip whether anyone came up to the door (phones with "Only near the door" wait for it). */
+  /** Tells from a clip how close anyone came (phones with "Near the door" wait for it, unless the live video already told). */
   nearDoor?: (clip: string) => Promise<NearDoor>;
   /** Those phones are alerted anyway after this long without an answer (ms). */
   nearWaitMs?: number;
@@ -57,6 +57,35 @@ export function sameVisit(a: { kind: EventKind; at: number; ringId?: string; rin
 export function savedAs(h: EventDoc, e: { kind: EventKind; at: number; ringId?: string }) {
   const near = (t?: number) => t != null && Math.abs(t - e.at) <= VISIT_SLACK_MS;
   return sameVisit(h, e) || (e.kind === 'ring' && near(h.ringAt)) || (e.kind === 'motion' && h.kind === 'ring' && near(h.at));
+}
+
+/** What the live video showed: how close someone was, and when. */
+export interface LiveNear { reach: number; seen: number }
+class NearVisit {
+  reach = 0;
+  private over = false; private all = false;
+  private waiting: { line: number; tell: (near: boolean) => void }[] = [];
+  constructor(readonly at: number) {}
+  /** Whether anyone gets past `line`: as soon as it's seen, or once the visit is over. */
+  crossed(line: number): Promise<boolean> {
+    if (this.all || this.reach >= line) return Promise.resolve(true);
+    return this.over ? Promise.resolve(false) : new Promise((tell) => this.waiting.push({ line, tell }));
+  }
+  saw(reach: number) { this.reach = Math.max(this.reach, reach); this.tell(); }
+  /** Null: nothing could tell. */
+  end(n: NearDoor | null) {
+    if (this.over) return;
+    this.over = true;
+    if (!n || n.left >= LEFT_CELLS) this.all = true; else this.reach = Math.max(this.reach, n.reach);
+    this.tell();
+  }
+  private tell() {
+    this.waiting = this.waiting.filter((w) => {
+      const near = this.all || this.reach >= w.line;
+      if (near || this.over) w.tell(near);
+      return !near && !this.over;
+    });
+  }
 }
 
 /** A visit heard about this long after it started is over: it gets a row (Ring's clip with the plan) but no alert, and no
@@ -126,7 +155,8 @@ export class Recorder {
   }
 
   private queuePast(job: () => Promise<void>) {
-    this.past = this.past.then(job).catch((err) => this.log(`fetching a past clip failed: ${(err as Error).message}`));
+    this.fetching++;
+    this.past = this.past.then(job).catch((err) => this.log(`fetching a past clip failed: ${(err as Error).message}`)).finally(() => { this.fetching--; });
   }
 
   /** Downloads Ring's recording of a finished visit. `fail` is written when there isn't one (null: leave the row as is). */
@@ -219,6 +249,10 @@ export class Recorder {
     cam.onEvent((e) => { this.handle(cam, e).catch((err) => this.log(`event on ${cam.name} failed: ${(err as Error).stack}`)); });
   }
 
+  /** A visit is being recorded or a clip fetched. */
+  get busy() { return this.active.size > 0 || this.fetching > 0; }
+  private fetching = 0;
+
   /** Resolves when every running clip and past-clip fetch has finished (tests, shutdown). */
   async idle() { await Promise.all([...this.active.values()].map((a) => a.done)); await this.past; }
 
@@ -247,8 +281,8 @@ export class Recorder {
     this.log(`${e.kind} on ${cam.name}: event ${id}${e.via ? ` via ${e.via}, ${((Date.now() - e.at) / 1000).toFixed(0)} s after it started` : ""}`);
     const a: Active = { id, kind: e.kind, endsAt: this.now() + this.clipSeconds * 1000, tags, done: Promise.resolve() };
     this.active.set(cam.id, a);
-    this.expectNear(id);
-    a.done = this.capture(cam, e, a).finally(() => { this.near.get(id)?.tell(true); if (this.active.get(cam.id) === a) this.active.delete(cam.id); });
+    this.expectNear(id, e.at);
+    a.done = this.capture(cam, e, a).finally(() => { this.near.get(id)?.end(null); if (this.active.get(cam.id) === a) this.active.delete(cam.id); });
     await this.push(e.kind, id, cam.name, e.at, !!e.person);
   }
 
@@ -261,33 +295,54 @@ export class Recorder {
     if (patch.kind === 'ring') await this.push('ring', a.id, cam.name, e.at);
   }
 
-  /** Per visit: whether anyone came up to the door. Yes when nothing can tell (no clip, or it took too long), so a
-   * problem costs an extra alert, never a missed one. */
-  private near = new Map<string, { answer: Promise<boolean>; tell: (near: boolean) => void }>();
-  private expectNear(id: string) {
-    let tell!: (near: boolean) => void;
-    const answer = new Promise<boolean>((r) => { tell = r; });
-    setTimeout(() => tell(true), this.o.nearWaitMs ?? 180_000).unref?.();
-    this.near.set(id, { answer, tell });
+  /** Per visit: how close anyone came, first from the live video while it lasts, then from the clip. When nothing can
+   * tell (no clip, or it took too long) every phone is alerted, so a problem costs an extra alert, never a missed one. */
+  private near = new Map<string, NearVisit>();
+  private live: LiveNear[] = [];
+  private expectNear(id: string, at: number) {
+    const v = new NearVisit(at);
+    for (const [k, old] of this.near) if (this.now() - old.at > 30 * 60_000) this.near.delete(k);
+    setTimeout(() => v.end(null), this.o.nearWaitMs ?? 180_000).unref?.();
+    this.near.set(id, v);
+    // The door watcher can hear of a visit first.
+    for (const l of this.live) if (this.visitAt(l.seen) === v) v.saw(l.reach);
+  }
+  private visitAt(seen: number) {
+    let best: NearVisit | null = null;
+    for (const v of this.near.values()) if (seen >= v.at && seen - v.at < 3 * 60_000 && (!best || v.at > best.at)) best = v;
+    return best;
+  }
+  /** The door watcher's live video shows someone this close, now. */
+  sawNear(l: LiveNear) {
+    this.live = [...this.live.filter((x) => l.seen - x.seen < 60_000), l];
+    this.visitAt(l.seen)?.saw(l.reach);
   }
   private async judgeNear(id: string, clip: string) {
     if (!this.o.nearDoor) return;
     try {
       const n = await this.o.nearDoor(clip);
-      this.log(`near the door ${id}: ${n.near ? 'yes' : 'no'} (${Math.round(n.share * 100)}% of the floor${n.left ? `, left behind ${n.left}` : ''})`);
-      this.near.get(id)?.tell(n.near);
-    } catch (err) { this.log(`near the door ${id}: can't tell: ${(err as Error).message}`); this.near.get(id)?.tell(true); }
+      this.log(`near the door ${id}: reach ${n.reach.toFixed(2)}${n.left ? `, left behind ${n.left}` : ''}${this.near.get(id)?.reach ? `; live said ${this.near.get(id)!.reach.toFixed(2)}` : ''}`);
+      this.near.get(id)?.end(n);
+    } catch (err) { this.log(`near the door ${id}: can't tell: ${(err as Error).message}`); this.near.get(id)?.end(null); }
   }
-  /** The motion alert for "Only near the door" phones. They hear nothing of passers-by, so only a ring or an alert they
+  /** Each phone has its own line, so phones are alerted line by line, each as soon as it's crossed. */
+  private async eachLine(audience: 'near' | 'nearPerson', id: string, send: (only: (d: Device) => boolean, line: number) => Promise<unknown>) {
+    const lines = new Set((await this.store.devices()).filter((d) => wants(d, audience)).map(lineOf));
+    await Promise.all([...lines].map(async (line) => { if (await (this.near.get(id)?.crossed(line) ?? true)) await send((d) => lineOf(d) === line, line); }));
+  }
+  /** The motion alert for "Near the door" phones. They hear nothing of passers-by, so only a ring or an alert they
    * did get within 2 min counts as the same visit. */
   private lastNear = new Map<string, number>();
-  private async alertNear(id: string, camera: string, at: number, unusual: boolean) {
-    if (!(await (this.near.get(id)?.answer ?? true)) || this.rung.has(id)) return;
-    if (Math.abs(at - (this.lastNear.get(camera) ?? 0)) < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push near ${id}: merged with an earlier alert`); return; }
-    this.lastNear.set(camera, at);
-    const n = await this.pusher.notify({ kind: 'motion', title: unusual ? 'Unusual activity at the door' : 'Someone at the door', body: `${camera} · ${timeLabel(at)}${unusual ? ' · rare at this hour' : ''}`, tag: id,
-      url: `${this.o.appUrl ?? '/porch/'}?e=${id}` }, 'near', () => this.rung.has(id));
-    if (n) this.log(`push near ${id}: ${n} device(s), ${Math.round((this.now() - at) / 1000)} s after it started`);
+  private alertNear(id: string, camera: string, at: number, unusual: boolean) {
+    this.eachLine('near', id, async (only, line) => {
+      if (this.rung.has(id)) return;
+      const key = `${camera} ${line}`, last = Math.max(this.lastNear.get(key) ?? 0, this.lastNear.get(camera) ?? 0);
+      if (Math.abs(at - last) < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push near ${id}: merged with an earlier alert`); return; }
+      this.lastNear.set(key, at);
+      const n = await this.pusher.notify({ kind: 'motion', title: unusual ? 'Unusual activity at the door' : 'Someone at the door', body: `${camera} · ${timeLabel(at)}${unusual ? ' · rare at this hour' : ''}`, tag: id,
+        url: `${this.o.appUrl ?? '/porch/'}?e=${id}` }, 'near', () => this.rung.has(id), only);
+      if (n) this.log(`push near ${id}: ${n} device(s), ${Math.round((this.now() - at) / 1000)} s after it started`);
+    }).catch((err) => this.log(`near push failed: ${(err as Error).message}`));
   }
 
   private lastPush = new Map<string, number>();
@@ -318,7 +373,7 @@ export class Recorder {
     const odd = u.unusual ? `, unusual: ${(u.rate * 14).toFixed(2)} visits per 2 weeks at this hour` : '';
     if (kind === 'motion' && (this.o.mode?.() ?? 'away') === 'home') { this.log(`push motion ${id}: quiet (mode: home${odd})`); return; }
     if (kind === 'ring') this.lastNear.set(camera, at);
-    else this.alertNear(id, camera, at, u.unusual).catch((err) => this.log(`near push failed: ${(err as Error).message}`));
+    else this.alertNear(id, camera, at, u.unusual);
     const last = this.lastPush.get(camera) ?? 0;
     this.lastPush.set(camera, this.now());
     if (kind === 'motion' && this.now() - last < (this.o.mergeAlertsMs ?? 120_000)) { this.log(`push motion ${id}: merged with the alert ${Math.round((this.now() - last) / 1000)} s ago`); return; }
@@ -337,7 +392,7 @@ export class Recorder {
     const p = { kind: 'person' as const, title: 'Person at the door', body: text ?? `${camera} · ${timeLabel(at)}`, tag: id, url: `${this.o.appUrl ?? '/porch/'}?e=${id}` };
     const failed = (err: Error) => this.log(`person push failed: ${err.message}`);
     this.pusher.notify(p).catch(failed);
-    (this.near.get(id)?.answer ?? Promise.resolve(true)).then((near) => near && !this.rung.has(id) ? this.pusher.notify(p, 'nearPerson') : 0).catch(failed);
+    this.eachLine('nearPerson', id, (only) => this.pusher.notify(p, 'nearPerson', () => this.rung.has(id), only)).catch(failed);
   }
 
   /** Sound labels for the visit; a transcript if it was a ring; "Someone knocked" if a live motion turns out to be a knock. */
@@ -365,19 +420,21 @@ export class Recorder {
 
   /** Polls for the camera service's own clip of this visit and downloads it. Returns its length in seconds. */
   private async waitCloud(cam: CameraSource, e: CameraEvent, kind: EventKind, file: string): Promise<number> {
-    const until = this.now() + (this.o.cloudWaitMs ?? 10 * 60_000);
+    const from = this.now(), until = from + (this.o.cloudWaitMs ?? 10 * 60_000);
+    // Often at first: an alert may be waiting for it.
+    const pause = () => sleep(this.o.cloudPollMs ?? (this.now() - from < 2 * 60_000 ? 4_000 : 15_000));
     for (;;) {
       const c = await cam.cloudClip!(kind, e.at).catch(() => null);
       if (c) {
         // The clip exists, so a failed download is worth another go, with a fresh link, until time is up.
         try { await this.download(c.url, file); return c.durationS; }
         catch (err) { if (this.now() > until) throw err; }
-        await sleep(this.o.cloudPollMs ?? 15_000);
+        await pause();
         continue;
       }
       if (!cam.cloudRecording!()) throw new Error("Ring's plan has ended, so Ring didn't record this one");
       if (this.now() > until) throw new Error("Ring didn't save this one");
-      await sleep(this.o.cloudPollMs ?? 15_000);
+      await pause();
     }
   }
 

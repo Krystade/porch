@@ -1,22 +1,29 @@
-// Did anyone come up to the door in this clip, or did they only walk past in the walkway behind the porch? Looks at the
-// porch floor (the lower part of the picture): someone close by fills a good part of it, a passer-by at most throws a
-// shadow on it. A courier who drops a parcel from a distance counts too: something new is left on the floor.
+// How close did anyone come to the door: how far down the picture their feet got, from 0 (top) to 1 (bottom). People in
+// the walkway behind the porch stop at about 0.55 to 0.7; whoever comes to the door gets to the bottom. Each phone has
+// its own line. A courier who drops a parcel from a distance counts at any line: something new is left on the floor.
+// Judged from the live video while the visit is going on (NearWatch), and from the saved clip afterwards (nearDoor).
 import { spawn } from 'node:child_process';
+import type { Frame } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
+import type { Device } from './store.ts';
 
 const N = 160, FPS = 4, SECONDS = 90;
 const at = (part: number) => Math.floor(part * N);
-/** The near floor, and the strip by the doormat where parcels land (x0, x1, y0, y1). */
-const FLOOR = [at(0.03), at(0.75), at(0.62), at(0.97)] as const, MAT = [at(0.08), at(0.68), at(0.72), N] as const;
-/** Checked on 193 saved clips (Dec 21-30, 2026): passers-by moved up to 24.5% of the floor, people at the door 25% and up. */
-export const NEAR_SHARE = 0.25;
+type Box = readonly [x0: number, x1: number, y0: number, y1: number];
+/** Where people are looked for (right of it is a plant), and the strip by the doormat where parcels land. */
+const PORCH: Box = [at(0.03), at(0.75), at(0.3), N], MAT: Box = [at(0.08), at(0.68), at(0.72), N];
+/** The line for a phone that never moved its own. Checked on 193 saved clips (Dec 21-30, 2026): all 103 visits to the
+ * door got past 0.95, passers-by and their shadows up to 0.84. */
+export const NEAR_LINE = 0.85;
+export const LINES = { min: 0.6, max: 0.95 };
+export const lineOf = (d: Pick<Device, 'nearLine'>) => typeof d.nearLine === 'number' ? Math.min(LINES.max, Math.max(LINES.min, d.nearLine)) : NEAR_LINE;
 /** A parcel, in cells of the 160 x 160 picture. */
 export const LEFT_CELLS = 25;
 
-export interface NearDoor { near: boolean; share: number; left: number }
+export interface NearDoor { reach: number; left: number }
 
 /** How each cell of `box` changed from a to b, less the change most cells share (a light coming on, the camera adjusting). */
-function change(a: Uint8Array, b: Uint8Array, [x0, x1, y0, y1]: readonly [number, number, number, number]): number[] {
+function change(a: Uint8Array, b: Uint8Array, [x0, x1, y0, y1]: Box): number[] {
   const d: number[] = [];
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) d.push(b[y * N + x] - a[y * N + x]);
   const mid = Int16Array.from(d).sort()[d.length >> 1];
@@ -44,16 +51,40 @@ function biggestPatch(on: boolean[], width: number): number {
   return big;
 }
 
+/** How far down the picture whoever moved between these two (half a second apart) stands; 0 when nobody did. */
+export function reach(a: Uint8Array, b: Uint8Array): number {
+  const [x0, x1, y0, y1] = PORCH, w = x1 - x0, h = y1 - y0;
+  const on = change(a, b, PORCH).map((v) => v > 25), seen = new Uint8Array(on.length);
+  let far = 0;
+  for (let s = 0; s < on.length; s++) {
+    if (!on[s] || seen[s]) continue;
+    const todo = [s], rows = new Array<number>(h).fill(0);
+    let size = 0;
+    seen[s] = 1;
+    while (todo.length) {   // cells up to 2 apart belong together: legs and body are often split
+      const k = todo.pop()!, x = k % w, y = (k - x) / w;
+      size++; rows[y]++;
+      for (let v = Math.max(0, y - 2); v <= Math.min(h - 1, y + 2); v++) for (let u = Math.max(0, x - 2); u <= Math.min(w - 1, x + 2); u++) {
+        const t = v * w + u;
+        if (on[t] && !seen[t]) { seen[t] = 1; todo.push(t); }
+      }
+    }
+    // Something standing starts above the floor; what only lies on it is a shadow or sunlight.
+    if (size < 30 || y0 + rows.findIndex((n) => n > 0) > 0.58 * N) continue;
+    const feet = y0 + rows.findLastIndex((n) => n >= 3) + 1;
+    // A long shadow also reaches down the picture, but someone really standing there would be wide as well.
+    const wide = 0.5 * N + [...rows].sort((p, q) => q - p)[7] / 0.4;
+    far = Math.max(far, Math.min(feet, wide) / N);
+  }
+  return far;
+}
+
 export function judge(pictures: Uint8Array[]): NearDoor {
   if (pictures.length < 4) throw new Error('clip too short to tell');
-  let share = 0;
-  for (let i = 2; i < pictures.length; i++) {
-    const d = change(pictures[i - 2], pictures[i], FLOOR);
-    share = Math.max(share, d.filter((v) => v > 20).length / d.length);
-  }
+  // The second furthest: one odd picture doesn't count.
+  const all = pictures.slice(2).map((p, i) => reach(pictures[i], p)).sort((p, q) => q - p);
   const mat = change(steady(pictures.slice(0, 3)), steady(pictures.slice(-3)), MAT);
-  const left = biggestPatch(mat.map((v) => v > 30), MAT[1] - MAT[0]);
-  return { near: share >= NEAR_SHARE || left >= LEFT_CELLS, share, left };
+  return { reach: all[1], left: biggestPatch(mat.map((v) => v > 30), MAT[1] - MAT[0]) };
 }
 
 export function nearDoor(clip: string): Promise<NearDoor> {
@@ -69,4 +100,46 @@ export function nearDoor(clip: string): Promise<NearDoor> {
       catch (e) { reject(e); }
     });
   });
+}
+
+/** A frame of the live video as the small gray picture used here. */
+export function small(f: Frame): Uint8Array {
+  const out = new Uint8Array(N * N), w = f.width / N, h = f.height / N;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    let s = 0, n = 0;
+    for (let v = Math.floor(y * h); v < (y + 1) * h; v += 2) for (let u = Math.floor(x * w); u < (x + 1) * w; u += 2) {
+      const i = (v * f.width + u) * 3;
+      s += f.data[i] * 0.299 + f.data[i + 1] * 0.587 + f.data[i + 2] * 0.114; n++;
+    }
+    out[y * N + x] = s / n;
+  }
+  return out;
+}
+
+/** Live pictures are compared with the one this long before; damaged ones are skipped for DAMAGED_MS. */
+const STEP_MS = 450, DAMAGED_MS = 600;
+/** Follows the live video of one visit. */
+export class NearWatch {
+  private kept: { p: Uint8Array; at: number }[] = [];
+  private top = [0, 0, 0];
+  private skip = 0;
+  /** When something last moved, or the watch began. */
+  private moved: number | null = null;
+  /** The furthest anyone got, seen in at least three pictures. */
+  get reach() { return this.top[2]; }
+  /** Packets were lost for good: the picture smears until the next full one, which looks like movement. */
+  damaged(at: number) { this.skip = this.moved = at + DAMAGED_MS; this.kept = []; }
+  see(p: Uint8Array, at: number): number {
+    this.moved ??= at;
+    if (at < this.skip) return this.reach;
+    while (this.kept.length > 1 && at - this.kept[1].at >= STEP_MS) this.kept.shift();
+    const before = this.kept[0];
+    this.kept.push({ p, at });
+    if (!before || at - before.at < STEP_MS) return this.reach;
+    const r = reach(before.p, p);
+    if (r > 0) { this.moved = at; this.top = [...this.top, r].sort((a, b) => b - a).slice(0, 3); }
+    return this.reach;
+  }
+  /** How long nobody has moved. */
+  quiet(at: number) { return this.moved == null ? 0 : Math.max(0, at - this.moved); }
 }

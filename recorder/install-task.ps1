@@ -5,7 +5,9 @@
 #   isn't running (Task Scheduler's restart-on-failure doesn't fire on a non-zero exit code), plus restart-on-failure.
 #   The recorder holds a single-instance lock, so an extra copy exits at once.
 # - Saves ffmpeg's full path in config.json first, so the task doesn't depend on this user's environment.
-# Run once, from an elevated PowerShell, after ring-login:
+# Only needed once, and after a change to recorder-keep.ts, keep-running.ts or the task itself. Everything else loads with
+# `npm -w recorder run recorder-update`, no admin rights needed.
+# Run from an elevated PowerShell, after ring-login:
 #   powershell -ExecutionPolicy Bypass -File recorder\install-task.ps1
 $ErrorActionPreference = 'Stop'
 $dir = $PSScriptRoot
@@ -20,7 +22,7 @@ if (-not $admin) { throw 'Run this from an elevated PowerShell: a task that runs
 if ($LASTEXITCODE -ne 0) { throw 'ffmpeg not found: install it (winget install Gyan.FFmpeg) or set FFMPEG, then run this again.' }
 
 # conhost --headless: no console window, even if the task is ever switched to run only when signed in.
-$action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `"$node`" `"$tsx`" src\main.ts" -WorkingDirectory $dir
+$action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless `"$node`" `"$tsx`" src\recorder-keep.ts" -WorkingDirectory $dir
 $triggers = @(
   (New-ScheduledTaskTrigger -AtStartup),
   (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"),
@@ -36,8 +38,10 @@ $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New
 if (Get-ScheduledTask -TaskName 'PorchRecorder' -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName 'PorchRecorder' }
 $repo = (Resolve-Path (Join-Path $dir '..')).Path
 Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
-  Where-Object { $_.CommandLine -like '*src\main.ts*' -and $_.CommandLine -like "*$repo*" } |
-  ForEach-Object { Write-Host "Stopping the old recorder (pid $($_.ProcessId))"; Stop-Process -Id $_.ProcessId -Force }
+  Where-Object { ($_.CommandLine -like '*src\main.ts*' -or $_.CommandLine -like '*src\recorder-keep.ts*') -and $_.CommandLine -like "*$repo*" } |
+  # The keeper first, or it would start the recorder again. The recorder ends by itself once its keeper is gone.
+  Sort-Object { $_.CommandLine -notlike '*src\recorder-keep.ts*' } |
+  ForEach-Object { Write-Host "Stopping the old recorder (pid $($_.ProcessId))"; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 Register-ScheduledTask -TaskName 'PorchRecorder' -Action $action -Trigger $triggers -Principal $principal -Settings $settings `
   -Description 'Porch: Ring doorbell recorder' -Force | Out-Null

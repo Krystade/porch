@@ -24,6 +24,10 @@ describe('install-task.ps1', () => {
     expect(code).toMatch(/-ExecutionTimeLimit \(\[TimeSpan\]::Zero\)/);
     expect(code).toMatch(/Register-ScheduledTask [^\n]*-Trigger \$triggers [^\n]*-Principal \$principal [^\n]*-Settings \$settings/);
   });
+  it('runs the keeper, and stops it before the recorder it would start again', () => {
+    expect(code).toMatch(/--headless [^\n]*src\\recorder-keep\.ts/);
+    expect(code).toMatch(/Sort-Object \{ \$_\.CommandLine -notlike '\*src\\recorder-keep\.ts\*' \}/);
+  });
   it("saves ffmpeg's path before registering, and stops if it can't", () => {
     const save = code.indexOf("src\\save-ffmpeg.ts"), register = code.indexOf('Register-ScheduledTask');
     expect(save).toBeGreaterThan(0);

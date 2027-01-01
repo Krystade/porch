@@ -5,7 +5,7 @@ import { VAPID_PUBLIC_KEY } from './config';
 import { anyOn, applyPrefs, resync, type Prefs, type PushEnv, type Saved, type Synced } from './pushsync';
 import { runTestAlert, type TestOutcome } from './testalert';
 
-export { NO_PREFS, RINGS_ONLY, anyOn, type Prefs, type Synced, type AlertsState } from './pushsync';
+export { NEAR_LINE, LINE_MIN, LINE_MAX, NO_PREFS, RINGS_ONLY, anyOn, type Prefs, type Synced, type AlertsState } from './pushsync';
 
 export function pushSupport(): 'ok' | 'home-screen' | 'unsupported' {
   const ios = /iPhone|iPad/.test(navigator.userAgent);
@@ -43,10 +43,10 @@ function env(uid: string): PushEnv {
       const d = await getDoc(dev(id));
       if (!d.exists()) return null;
       const x = d.data();
-      return { rings: !!x.rings, motion: !!x.motion, peopleOnly: !!x.peopleOnly, nearOnly: !!x.nearOnly, packages: !!x.packages, summary: !!x.summary, offlineAlerts: !!x.offlineAlerts };
+      return { rings: !!x.rings, motion: !!x.motion, peopleOnly: !!x.peopleOnly, nearOnly: !!x.nearOnly, packages: !!x.packages, summary: !!x.summary, offlineAlerts: !!x.offlineAlerts, ...(typeof x.nearLine === 'number' ? { nearLine: x.nearLine } : {}) };
     },
     writeDevice: (id, s, p) => setDoc(dev(id), {
-      subscription: { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } }, rings: p.rings, motion: p.motion, peopleOnly: p.peopleOnly, nearOnly: !!p.nearOnly, packages: p.packages, summary: p.summary, offlineAlerts: p.offlineAlerts,
+      subscription: { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth } }, rings: p.rings, motion: p.motion, peopleOnly: p.peopleOnly, nearOnly: !!p.nearOnly, packages: p.packages, summary: p.summary, offlineAlerts: p.offlineAlerts, ...(p.nearLine != null ? { nearLine: p.nearLine } : {}),
       ua: navigator.userAgent.slice(0, 120), updatedAt: Date.now(),
     }),
     deleteDevice: (id) => deleteDoc(dev(id)),
