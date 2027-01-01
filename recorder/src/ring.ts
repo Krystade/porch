@@ -119,6 +119,8 @@ export class RingCameraSource implements CameraSource {
   }
   /** A push ring-client-api got but passed over. True when nothing else has reported that visit. */
   fromPush(p: { kind: EventKind; at: number | null; ringId?: string }) {
+    // Without Ring's id a late one can't be told from a visit already reported.
+    if (!p.ringId && this.delivered.some((d) => d.kind === p.kind && Date.now() - d.t < 90_000)) return false;
     return this.listeners.length > 0 && this.deliver({ kind: p.kind, at: Math.min(p.at ?? Date.now(), Date.now()), via: 'push', person: false, ringId: p.ringId });
   }
   /** Hands a visit to the pipeline unless a faster route already did (see sameVisit). */

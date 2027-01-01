@@ -28,6 +28,35 @@ test('an alert that the door is not locked is tried again until a phone gets it,
     expect(tries).toEqual(Array(want).fill('Front door is still unlocked'));
   }
 });
+/** What is written down while a door this unlocked isn't surely locked. */
+const owing = (o: { locks?: boolean; locked?: () => boolean | null; reached?: () => number } = {}) => {
+  const seen: string[] = [];
+  const lock = new DoorLock({ enabled: () => true, log: () => {}, againMs: 5, remindMs: 1e9, owed: (y) => seen.push(y ? 'note' : 'cleared'),
+    connect: async () => ({ set: async (to: boolean) => { seen.push(to ? 'lock' : 'unlock'); return to ? o.locks ?? true : true; }, close: () => {} }) as never,
+    locked: async () => o.locked?.() ?? null, alert: async (t) => { seen.push(t); return o.reached?.() ?? 1; } });
+  return { seen, lock };
+};
+test('the note is there before anyone is told the door is open, and goes only once it is locked', async () => {
+  const { seen, lock } = owing();
+  await lock.unlock('Sam');
+  expect(seen).toEqual(['unlock', 'note', 'Front door unlocked']);
+  seen.length = 0; await lock.lockAgain();
+  expect(seen.slice(0, 2)).toEqual(['lock', 'cleared']);
+});
+test('a door that could not be locked stays written down until a phone is told', async () => {
+  let net = 0;
+  const { seen, lock } = owing({ locks: false, locked: () => null, reached: () => net });
+  await lock.lockAgain();
+  expect(seen).toContain("Couldn't lock the front door");
+  expect(seen).not.toContain('cleared');
+  net = 1; await new Promise((r) => setTimeout(r, 50));
+  expect(seen.at(-1)).toBe('cleared');
+});
+test('a door found locked needs no note', async () => {
+  const { seen, lock } = owing({ locked: () => true });
+  await lock.notLocking();
+  expect(seen).toEqual(['cleared']);
+});
 test('a start-up that fails or hangs ends the process; one that finished does not', () => {
   vi.useFakeTimers();
   const go = () => { const proc = new EventEmitter(), codes: number[] = []; return { proc, codes, done: startOrExit(() => {}, { proc, exit: (c) => codes.push(c), ms: 1000 }) }; };

@@ -66,17 +66,22 @@ const book = once ? null : servePeople(store, engine, { dir: paths.people, ancho
 const named = () => book?.faces(allowedNow(times, new Date())) ?? [];
 const timed = () => named().some((p) => p.allowed);
 /** As last told to the phones; null before the first read, which is nobody's change. */
-let toldTimes: Map<string, AccessTime> | null = null, tellTimes: NodeJS.Timeout | undefined;
+let toldTimes: Map<string, AccessTime> | null = null, latestTimes: Map<string, AccessTime> | null = null, tellTimes: NodeJS.Timeout | undefined;
 if (!once) keepListening(store.db.collection('access'), (s) => {
   const all = new Map(s.docs.flatMap((d) => { const t = readAccess(d.data()); return t ? [[d.id, t] as const] : []; }));
   times = [...all.values()];
   if (!toldTimes) { toldTimes = all; return; }
-  // A while after the last change, so editing one time is one alert.
+  // A while after the last change, so editing one time is one alert. Told again each minute until a phone gets it.
+  let left = 30;
+  const tell = async () => {
+    const more = opened(toldTimes!, all);
+    const n = more.length ? await alert('Access time changed', `${more.map(accessLabel).join('; ')}. The door opens by face then.`, 'access').catch((e) => { log(`access alert failed: ${(e as Error).message}`); return 0; }) : 1;
+    if (all !== latestTimes) return;   // changed again meanwhile: that one's alert covers both
+    if (n || !left--) toldTimes = all; else tellTimes = setTimeout(() => void tell(), 60_000);
+  };
+  latestTimes = all;
   clearTimeout(tellTimes);
-  tellTimes = setTimeout(() => {
-    const more = opened(toldTimes!, all); toldTimes = all;
-    if (more.length) void alert('Access time changed', `${more.map(accessLabel).join('; ')}. The door opens by face then.`, 'access').catch((e) => log(`access alert failed: ${(e as Error).message}`));
-  }, 45_000);
+  tellTimes = setTimeout(() => void tell(), 45_000);
 }, { log, what: 'access times', changed: (ok) => { if (!ok) times = []; } });
 const door = new DoorDecision(residents, named, (r) => book?.grown(r.name, r.face) ?? []);
 const lockBattery = new BatteryWatch(paths.lockBattery, (v) => pusher.notify({ kind: 'battery', title: `Front door lock battery at ${v}%`, body: 'Tell the building, or the door may stop unlocking, by code too.', url: cfg.appUrl, tag: 'lock-battery' }));
@@ -103,22 +108,29 @@ const lock = new DoorLock({
   enabled: () => !once && doorSwitch().on, timed: () => !once && !!doorSwitch().lockId && timed(), alert, log, state: knows,
   connect: async () => LockLine.open(await accessToken(), doorSwitch().lockId!),
   locked: isLocked,
+  owed: (yes) => { try { if (yes) noteRelock(); else relockDone(); } catch (e) { log(`relock note: ${(e as Error).message}`); } },
 });
+/** Ring can't be reached: exit, so the task's 5-minute trigger starts afresh instead of this one hanging on. A door that
+ * still has to be locked can't be watched then, so the phones are told. */
+async function giveUp(why: string): Promise<never> {
+  log(`${why}, exiting so the task starts again`);
+  if (relockLeft()) await lock.notLocking("Porch restarted and can't see the door").catch((e) => log((e as Error).message));
+  process.exit(1);
+}
 
 await routeRingLogs(log);
 const saved = readSaved(paths.probeToken);
 if (!saved) { log('no sign-in: run npm -w recorder run ring-login -- probe'); process.exit(1); }
 const api = new RingApi({ refreshToken: saved.value, ffmpegPath: ffmpegPath(), cameraStatusPollingSeconds: 120, controlCenterDisplayName: 'Porch door trial' });
 api.onRefreshTokenUpdated.subscribe(({ newRefreshToken }) => { if (newRefreshToken) writeAtomic(paths.probeToken, newRefreshToken); });
-// No network yet after a restart, say: exit, so the task's 5-minute trigger starts afresh instead of this one hanging on.
-const { raw, cams } = await findDoorbells(api, log, new RingLink(log)).catch((e): never => { log(`Ring can't be reached, exiting so the task starts again: ${(e as Error).message}`); process.exit(1); });
-if (!cams.length) { log('no doorbell found, exiting so the task starts again'); process.exit(1); }
+const { raw, cams } = await findDoorbells(api, log, new RingLink(log)).catch((e) => giveUp(`Ring can't be reached (${(e as Error).message})`));
+if (!cams.length) await giveUp('no doorbell found');
 const cam = cams[0];
 
 let opening = false;
 /** Set while an unlocked door waits to be locked again. */
 interface After { clear: ClearWatch; until: number; state: string; opened: boolean; done: boolean }
-const isOpen = (a: After) => { a.opened = true; try { noteRelock(); } catch (e) { log(`relock note: ${(e as Error).message}`); } void publish(); };
+const isOpen = (a: After) => { a.opened = true; void publish(); };
 let after: After | null = null;
 /** Ends the running video call. */
 let hangUp: (() => void) | null = null;
@@ -158,7 +170,6 @@ async function look(why: string, since: number, ms = LOOK_MS, w: Want = { unlock
       void publish();
     }
   } finally {
-    if (after) relockDone();
     after = null; looking = false; if (!opening) lock.release(); opening = false;
     // A call cut short says nothing about the camera.
     if (saw) shown.video = true; else if (Date.now() - began > 8_000) shown.video = false;
@@ -332,7 +343,7 @@ async function finishRelock() {
   const left = relockLeft();
   if (!left) return;
   log(`the door was unlocked before this start and not locked again: ${left === 'lock' ? 'watching it' : 'asking the lock'}`);
-  if (left === 'tell') { relockDone(); return lock.notLocking(); }
+  if (left === 'tell') return lock.notLocking('Porch stopped before it could');
   after = { clear: new ClearWatch(shutViews), until: Date.now() + AFTER_MS, state: '', opened: true, done: false };
   await look('the door to lock again', Date.now(), AFTER_MS);
 }
