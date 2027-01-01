@@ -1,4 +1,5 @@
 // Real Ring doorbells through ring-client-api (unofficial; talks to Ring's own servers like the Ring app does).
+import { pickCard } from './one-card.ts';
 import { dirname, join } from 'node:path';
 import { RingApi, RingCamera, PushNotificationAction } from 'ring-client-api';
 import type { CameraEvent, CameraSource, EventKind } from './camera.ts';
@@ -204,7 +205,7 @@ export class RingCameraSource implements CameraSource {
     }
     return [...out.values()];
   }
-  liveCall() { return this.cam.startLiveCall() as any; }
+  async liveCall() { await pickCard(); return this.cam.startLiveCall() as any; }
   async health() {
     const base = this.cam.model === 'Unknown Model' ? {} : { model: this.cam.model };
     if (this.rest) {
