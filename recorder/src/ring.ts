@@ -93,7 +93,9 @@ export class RingLink {
   }
 }
 
+const STILL_OLD_MS = 10 * 60_000;
 export class RingCameraSource implements CameraSource {
+  get offline() { return this.cam.isOffline; }
   private listeners: ((e: CameraEvent) => void)[] = [];
   private delivered: { kind: EventKind; at: number; ringIds: string[]; t: number }[] = [];
   rest?: Rest;
@@ -152,7 +154,12 @@ export class RingCameraSource implements CameraSource {
       .sort((a, b) => Math.abs(Date.parse(a.start_time) - at) - Math.abs(Date.parse(b.start_time) - at))[0];
   }
   async snapshot(e?: CameraEvent) {
-    try { return await this.cam.getSnapshot(e?.snapshotUuid ? { uuid: e.snapshotUuid } : undefined); }
+    try {
+      const jpg = await this.cam.getSnapshot(e?.snapshotUuid ? { uuid: e.snapshotUuid } : undefined);
+      // Ring answers with its last stored still when the doorbell can't take one; that isn't how the door looks now.
+      const took = (this.cam as unknown as { lastSnapshotTimestampLocal?: number }).lastSnapshotTimestampLocal;
+      return !e?.snapshotUuid && took && Date.now() - took > STILL_OLD_MS ? null : jpg;
+    }
     catch { return null; }   // battery cameras refuse snapshots while streaming or too often; the clip still records
   }
   record(file: string, seconds: number) { return this.cam.recordToFile(file, seconds); }

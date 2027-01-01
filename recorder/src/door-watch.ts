@@ -349,15 +349,26 @@ async function finishRelock() {
 }
 // New code may just have been loaded: see now, not at the next arrival, whether the video still works. One call without
 // a picture happens; several in a row don't.
-void (async () => {
-  await finishRelock().catch((e) => log(`locking after the restart failed: ${(e as Error).message}`));
+const checkVideo = async (why: string) => {
   for (let n = 0; n < 4; n++) {
-    if (await look('a check at the start', Date.now(), 10_000, { unlock: true })) return;
+    if (await look(why, Date.now(), 10_000, { unlock: true })) return;
     log('the doorbell sent no picture');
     await new Promise((r) => setTimeout(r, 60_000));
   }
   log('THE DOORBELL SENDS NO VIDEO: nobody can be recognized until it does');
+};
+void (async () => {
+  await finishRelock().catch((e) => log(`locking after the restart failed: ${(e as Error).message}`));
+  await checkVideo('a check at the start');
 })();
+// And again once Ring has the doorbell back, so the app doesn't keep saying there is no video.
+let lost = cam.offline;
+if (lost) log('Ring says the doorbell is offline');
+setInterval(() => {
+  const off = cam.offline;
+  if (off !== lost) { log(off ? 'Ring says the doorbell is offline' : 'the doorbell is back'); if (!off) void checkVideo('a check now the doorbell is back'); }
+  lost = off;
+}, 30_000);
 // Keeps the SmartRent sign-in alive between arrivals, and says so if it dies.
 let warned = false;
 const keep = async () => {
