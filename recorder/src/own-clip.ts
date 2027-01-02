@@ -24,6 +24,9 @@ export function nextOf(p: Buffer): Buffer {
   b.writeUInt16BE((b.readUInt16BE(2) + 1) & 0xffff, 2); b.writeUInt32BE((b.readUInt32BE(4) + 960) >>> 0, 4);
   return b;
 }
+/** A clip can wait far longer for a missing packet than the unlock can. It matters: a full picture comes only every 2 s
+ * (measured 2027-01-02), asked for or not, so a hole in one smears everything until the next. */
+const LATE_MS = 1500;
 /** ffmpeg needs this long to open its ports. Packets wait meanwhile. */
 const OPEN_MS = 500;
 const freePort = () => new Promise<number>((yes, no) => {
@@ -40,7 +43,7 @@ export function localSdp(sdp: string, audio: number, video: number): string {
 export interface Saving { /** Throws the file away. */ drop(): void; /** Finishes the file; true when there is something in it. */ stop(): Promise<boolean>; /** Resolves once the file is full or the call is over. */ done: Promise<boolean> }
 /** Starts saving at once. The file only gets its name when it is complete. */
 export function saveCall(call: ClipCall, file: string, seconds: number, log: (m: string) => void = () => {}): Saving {
-  const order = new Reorder(), held: { port: 'a' | 'v'; data: Buffer }[] = [], part = `${file}.part`, sdpFile = `${file}.sdp`;
+  const order = new Reorder(LATE_MS), held: { port: 'a' | 'v'; data: Buffer }[] = [], part = `${file}.part`, sdpFile = `${file}.sdp`;
   const sock = createSocket('udp4');
   sock.on('error', () => { /* ffmpeg stopped first */ });
   let ports: { a: number; v: number } | null = null, open = false, over = false, seenLost = 0, asked = 0, pictures = 0, stopping = false, closed = false, sound: Buffer | null = null, nudge: NodeJS.Timeout | undefined;
@@ -49,7 +52,7 @@ export function saveCall(call: ClipCall, file: string, seconds: number, log: (m:
   const send = (port: 'a' | 'v', data: Buffer) => { if (over) return; if (open) sock.send(data, ports![port], '127.0.0.1'); else held.push({ port, data }); };
   const video = (ps: Packet[]) => {
     for (const p of ps) { if (p.header.marker) pictures++; send('v', (p as Rtp).serialize()); }
-    if (order.lost === seenLost) return;
+    if (over || order.lost === seenLost) return;
     seenLost = order.lost;
     if (Date.now() - asked > 500) { asked = Date.now(); call.requestKeyFrame(); }
   };
@@ -61,7 +64,9 @@ export function saveCall(call: ClipCall, file: string, seconds: number, log: (m:
   const close = () => {
     clearInterval(timer); subs.forEach((s) => s.unsubscribe());
     if (over) return;
+    video(order.take(Infinity));   // what was still waiting for a missing one
     over = true;
+    if (pictures) log(`own clip: ${order.recovered} late packets saved, ${order.lost} lost`);
   };
   const ended = () => {
     if (closed) return;

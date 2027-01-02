@@ -42,7 +42,7 @@ async function play(file: string, seconds: number, delay: (n: number) => number 
 const at = () => join(mkdtempSync(join(tmpdir(), 'porch-own-')), 'x.mp4');
 
 test.concurrent('packets that come late leave no damage, and nothing of the opening is lost', async () => {
-  const file = at(), r = await play(file, 30, (n) => (n % 7 === 3 ? 120 : 0));
+  const file = at(), r = await play(file, 30, (n) => (n % 7 === 3 ? 120 : n % 50 === 20 ? 900 : 0));
   expect(r.ok).toBe(true);
   const l = await inspect(file);
   expect(l.bad).toBe(0);
