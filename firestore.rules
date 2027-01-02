@@ -130,6 +130,14 @@ service cloud.firestore {
         && (request.resource.data.to == null || (request.resource.data.to is string && request.resource.data.to.size() <= 40))
         && request.resource.data.get('name', '') is string && request.resource.data.get('name', '').size() <= 40;
     }
+    // Pictures the PC has learned, each given to someone ('person'). A member moves or deletes one the same way ('keep': it's right).
+    match /pictures/{id} {
+      allow read: if member();
+      allow update: if member()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['to', 'name'])
+        && (request.resource.data.to == null || (request.resource.data.to is string && request.resource.data.to.size() <= 40))
+        && request.resource.data.get('name', '') is string && request.resource.data.get('name', '').size() <= 40;
+    }
     // When someone's face alone opens the door. The PC checks each one again before using it.
     match /access/{id} {
       allow read, delete: if member();

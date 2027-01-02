@@ -14,7 +14,7 @@ const mode = process.argv[2] ?? 'fresh';
 const store = new Store({ projectId: 'demo-porch', bucket: 'demo-porch.appspot.com' });
 const auth = getAuth(getApps().find((a) => a.name === 'porch-demo-porch'));
 
-for (const c of ['events', 'status', 'members', 'snaps', 'people', 'access', 'faces']) for (const d of (await store.db.collection(c).get()).docs) await store.db.recursiveDelete(d.ref);
+for (const c of ['events', 'status', 'members', 'snaps', 'people', 'access', 'faces', 'pictures']) for (const d of (await store.db.collection(c).get()).docs) await store.db.recursiveDelete(d.ref);
 for (const [email, name, member] of [['household@krystade-porch.firebaseapp.com', 'Household', true], ['alice@example.com', 'Alice', true], ['bob@example.com', 'Bob', true], ['stranger@example.com', 'Stranger', false]] as const) {
   const u = await auth.getUserByEmail(email).catch(() => auth.createUser({ email, password: 'porch-test-1', displayName: name }));
   await auth.updateUser(u.uid, { password: 'porch-test-1' });
@@ -59,6 +59,8 @@ await store.db.doc('people/p-sam').set(demo('Sam', 12, 0, 1));
 await store.db.doc('people/p-alex').set(demo('Alex', 7, 0, 3));
 await store.db.doc('people/p-robin').set(demo('Robin', 3, 2, 9));
 for (const [i, guess] of ['p-sam', 'p-sam', 'p-alex', null, null, null, null, null].entries()) await store.db.doc(`faces/f${i}`).set({ at: now - (i + 1) * 3_600_000, event: 'demo', pic: face, guess, score: guess ? 0.3 + i / 10 : null, no: i > 5 ? 1 : null, n: 2, to: null });
+// Learned pictures: 9 of Sam, 5 of Alex, 2 of Robin. Two of Robin's look like others.
+for (let i = 0; i < 16; i++) { const person = i < 9 ? 'p-sam' : i < 14 ? 'p-alex' : 'p-robin'; await store.db.doc(`pictures/c${String(i).padStart(2, '0')}`).set({ person, score: 0.1 + (i % 9) / 10, at: now - (i + 1) * 5_000_000, event: 'demo', pic: face, off: i === 14 ? 8 : 0, like: i === 14 ? ['p-sam', 'p-alex'] : i === 15 ? ['p-sam'] : [], to: null }); }
 await store.db.doc('access/a1').set({ days: [1], from: 1110, to: 1320, people: ['p-sam', 'p-alex'], on: true });
 await store.db.doc('status/storage').set({ at: now, rollingBytes: 1_240_000_000, keptBytes: 41_000_000, limitBytes: 3e9, keptLimitBytes: 1e9, oldestAt: yday(18, 15) - 18 * 86_400_000 });
 console.log(`seeded ${evs.length} events (${mode})`);

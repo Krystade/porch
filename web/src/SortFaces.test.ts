@@ -1,9 +1,14 @@
 import { expect, test, vi } from 'vitest';
 vi.mock('./firebase', () => ({ db: {}, storage: {}, auth: {} }));
-import { sections, stranger, swept, type FaceTile } from './SortFaces';
+import { sections, stranger, swept, toCheck, whyCheck, type FaceTile, type Picture } from './SortFaces';
 import type { Person } from './data';
 
 const ids = ['a', 'b', 'c', 'd', 'e'];
+test('the pictures to check: what switches off the most first, and why', () => {
+  const p = (id: string, off: number, like: string[], to: string | null = null): Picture => ({ id, person: 'x', score: 0, at: 1, pic: null, off, like, to });
+  const l = [p('a', 0, ['s']), p('b', 8, ['s', 'k', 'gone']), p('c', 0, []), p('d', 9, ['s'], 'no'), p('e', 1, ['s'])], who = [{ id: 's', name: 'Sam' }, { id: 'k', name: 'Kim' }] as Person[];
+  expect(toCheck(l).map((x) => whyCheck(x, who))).toEqual(["Looks a lot like Sam and Kim. 8 of their pictures aren't used because of it.", "Looks a lot like Sam. 1 of their pictures isn't used because of it.", "Looks a lot like Sam. It isn't used at the door."]);
+});
 test('a swipe takes everything between, both ways, and gives it back', () => {
   expect(swept(ids, 'b', 'd', [])).toEqual(['b', 'c', 'd']);
   expect(swept(ids, 'd', 'b', ['e'])).toEqual(['e', 'b', 'c', 'd']);

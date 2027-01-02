@@ -717,6 +717,40 @@ test('sort faces: select all and a person, undo, drag one, a new name, delete', 
   await expect(page.getByTestId('people')).toContainText("3 the home PC isn't sure about");
 });
 
+test('sorted faces: check the ones that confuse, move a picture to the right person, keep, delete, undo', async ({ page, request }) => {
+  const to = async () => Object.fromEntries((((await (await request.get(`${FS}/pictures`, { headers: OWNER })).json()).documents ?? []) as any[]).map((d) => [d.name.split('/').pop(), `${d.fields.to.stringValue ?? ''}${d.fields.name ? ` ${d.fields.name.stringValue}` : ''}`]));
+  await login(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByTestId('people')).toContainText('2 to check');
+  await page.getByTestId('people').getByRole('button', { name: /^Alex/ }).click();
+  await page.getByRole('button', { name: 'See and fix their pictures' }).click();
+  const sort = page.getByTestId('sort-faces'), check = sort.getByRole('region', { name: 'Check these' }), alex = sort.getByRole('region', { name: 'Alex' });
+  await expect(sort.getByRole('tab', { name: 'Sorted' })).toHaveAttribute('aria-selected', 'true');
+  await expect(check.getByTestId('face')).toHaveCount(2);
+  await expect(check.locator('.why').first()).toHaveText("RobinLooks a lot like Sam and Alex. 8 of their pictures aren't used because of it.");
+  await expect(alex.getByTestId('face')).toHaveCount(5);
+  await alex.getByTestId('face').first().click();
+  await expect(alex).toContainText('1 of 5');
+  await sort.getByRole('button', { name: 'Sam', exact: true }).click();
+  await expect(sort.getByRole('status')).toContainText('1 picture moved to Sam');
+  await expect.poll(async () => Object.values(await to()).filter(Boolean)).toEqual(['p-sam']);
+  await sort.getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(async () => Object.values(await to()).filter(Boolean)).toEqual([]);
+  await expect(alex.getByTestId('face')).toHaveCount(5);
+  await check.getByRole('button', { name: 'Keep' }).last().click();
+  await expect.poll(to).toMatchObject({ c15: 'keep', c14: '' });
+  await check.getByTestId('face').click();
+  await sort.getByRole('button', { name: 'New' }).click();
+  await sort.getByLabel('Name').fill('Kim');
+  await sort.getByRole('button', { name: 'Save' }).click();
+  await expect.poll(to).toMatchObject({ c14: 'new Kim' });
+  await expect(check).toHaveCount(0);
+  await sort.getByRole('button', { name: /^Alex/ }).first().click();
+  await expect(alex.getByTestId('face')).toHaveCount(0);
+  await sort.getByRole('tab', { name: 'To sort' }).click();
+  await expect(sort.getByRole('region', { name: 'Probably Sam' })).toBeVisible();
+});
+
 test('access times and people: name someone, add a time for a ready person, switch it off, delete it', async ({ page, request }) => {
   const list = async (c: string) => ((await (await request.get(`${FS}/${c}`, { headers: OWNER })).json()).documents ?? []) as any[];
   await login(page);

@@ -4,7 +4,8 @@
 import { randomBytes } from 'node:crypto';
 import { average, cosine } from './faces.ts';
 
-export interface Visit { event: string; at: number; n: number; mean: number[] }
+/** `id` names its picture file (people-book.ts). `clear`: big enough to count as a visit, for one sorted by hand. */
+export interface Visit { id?: string; event: string; at: number; n: number; mean: number[]; clear?: boolean; /** looked at in the app and right, however much it looks like someone else */ kept?: boolean }
 /** `looks`: averages of harder pictures of them (far, looking down, glasses), kept apart from the visits. They help name
  * visits and back up someone's phone; face alone never opens the door on them. */
 export interface Person { id: string; name: string | null; visits: Visit[]; looks?: Visit[] }
@@ -102,6 +103,25 @@ export function ownLooks(p: Person, people: Person[]): Visit[] {
   const others = known(people).filter((o) => o !== p && o.name && o.name !== p.name).flatMap((o) => [...o.visits, ...o.looks ?? []]);
   return (p.looks ?? []).filter((l) => !others.some((o) => cosine(l.mean, o.mean) >= LIKE_OTHER));
 }
+/** Everything learned of someone. */
+export const picturesOf = (p: Person) => [...p.visits, ...p.looks ?? []];
+/** The pictures to look at first: ownLooks() leaves out both of two people's pictures that look alike, so one picture given
+ * to the wrong person can switch off many good ones. Whichever is in most such pairs comes first, until none are left;
+ * of two alike the one less like its own person. `off`: learned pictures of others not used because of it. */
+export function culprits(people: Person[]): Map<Visit, { off: number; like: string[] }> {
+  const all = people.filter((p) => p.name).flatMap((p) => picturesOf(p).map((v) => ({ p, v, look: !p.visits.includes(v) }))), pairs: [number, number][] = [];
+  const off = (i: number, j: number) => all[i].look && all[j].p.visits.length > 0;   // j switches i off
+  for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) if (all[i].p.name !== all[j].p.name && (off(i, j) || off(j, i)) && cosine(all[i].v.mean, all[j].v.mean) >= LIKE_OTHER) pairs.push([i, j]);
+  const own = (i: number) => (all[i].p.visits.length ? cosine(all[i].v.mean, profileOf(all[i].p)) : 0), out = new Map<Visit, { off: number; like: string[] }>();
+  for (let left = pairs; left.length;) {
+    const n = new Map<number, number>();
+    for (const k of left.flat()) n.set(k, (n.get(k) ?? 0) + 1);
+    const [[worst]] = [...n].sort((a, b) => b[1] - a[1] || own(a[0]) - own(b[0])), alike = pairs.filter((x) => x.includes(worst)).map(([i, j]) => (i === worst ? j : i));
+    out.set(all[worst].v, { off: alike.filter((k) => off(k, worst)).length, like: [...new Set(alike.map((k) => all[k].p.id))] });
+    left = left.filter((x) => !x.includes(worst));
+  }
+  return out;
+}
 /** The best match among several pictures of one person. */
 export const likeness = (v: ArrayLike<number>, faces: ArrayLike<number>[]) => faces.reduce((m, f) => Math.max(m, cosine(v, f)), -1);
 /** Who it might be, for the app to suggest. Measured the same day: from 0.3 up, 26 of 27 were right. */
@@ -133,15 +153,18 @@ function top<T>(list: T[], score: (x: T) => number): { it: T; score: number } | 
 
 export const newId = () => randomBytes(8).toString('hex');
 /** The same clip twice (two sides of one person) counts as one visit. */
-export function addVisit(p: Person, v: Visit) {
+export function addVisit(p: Person, v: Visit): Visit {
   const had = p.visits.find((x) => x.event === v.event);
-  if (had) v = { ...v, n: had.n + v.n, mean: [...average([had.mean, v.mean])] };
+  v = had ? { ...v, id: had.id, n: had.n + v.n, mean: [...average([had.mean, v.mean])] } : { ...v, id: v.id ?? newId() };
   p.visits = [...p.visits.filter((x) => x.event !== v.event), v].sort((a, b) => a.at - b.at).slice(-MAX_VISITS);
+  return v;
 }
-export function addLook(p: Person, v: Visit) { p.looks = [...(p.looks ?? []), v].sort((a, b) => a.at - b.at).slice(-MAX_VISITS); }
-/** Pictures someone says are this person. Clear ones that agree with the rest count as a visit; the others are a look. */
-export function addSorted(p: Person, v: Visit, clear: boolean) {
-  if (clear && v.n >= MIN_PICS && (!p.visits.length || cosine(v.mean, profileOf(p)) >= SAME)) addVisit(p, v); else addLook(p, v);
+export function addLook(p: Person, v: Visit): Visit { v = { ...v, id: v.id ?? newId() }; p.looks = [...(p.looks ?? []), v].sort((a, b) => a.at - b.at).slice(-MAX_VISITS); return v; }
+/** Pictures someone says are this person. Clear ones that agree with the rest count as a visit; the others are a look.
+ * A second one from the same clip stays apart, so it can be taken back. */
+export function addSorted(p: Person, v: Visit, clear: boolean): Visit {
+  if (clear && v.n >= MIN_PICS && !p.visits.some((x) => x.event === v.event) && (!p.visits.length || cosine(v.mean, profileOf(p)) >= SAME)) return addVisit(p, v);
+  return addLook(p, { ...v, ...(clear ? { clear } : {}) });
 }
 export function countVisits(p: Person): number {
   let n = 0, last = -Infinity;
@@ -168,5 +191,5 @@ export function sameAs(people: Person[]): { from: Person; into: Person } | null 
   }
   return best;
 }
-export function merge(into: Person, from: Person) { for (const v of from.visits) addSorted(into, v, true); for (const v of from.looks ?? []) addLook(into, v); }
+export function merge(into: Person, from: Person) { for (const v of from.visits) if (into.visits.some((x) => x.event === v.event) && cosine(v.mean, profileOf(into)) >= SAME) addVisit(into, v); else addSorted(into, v, true); for (const v of from.looks ?? []) addLook(into, v); }
 export const expired = (p: Person, now: number) => !p.name && (p.visits.at(-1)?.at ?? 0) < now - KEEP_DAYS * 86_400_000;

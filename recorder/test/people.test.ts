@@ -8,7 +8,7 @@ import { allowedNow, covers, readAccess, type AccessTime } from '../src/access.t
 import { PeopleBook, type BookDeps } from '../src/people-book.ts';
 import { cosine } from '../src/faces.ts';
 import { ffmpegPath } from '../src/ffmpeg.ts';
-import { KEEP_DAYS, READY, addVisit, countVisits, group, notReady, ownLooks, profileOf, sameAs, sift, tracks, type Person, type Pic } from '../src/people.ts';
+import { KEEP_DAYS, READY, addVisit, countVisits, culprits, group, notReady, ownLooks, profileOf, sameAs, sift, tracks, type Person, type Pic } from '../src/people.ts';
 import { AGAIN_MS, DoorDecision } from '../src/residents.ts';
 
 let seed = 7;
@@ -38,6 +38,17 @@ describe('grouping', () => {
     const jo: Person = { id: '1', name: 'Jo', visits: [v([0, 0, 1])], looks: [v(at(0.39)), v(at(0.41))] };
     const who = (name: string | null): Person => ({ id: '2', name, visits: [v([1, 0, 0])] });
     expect([who('Al'), who(null), who('Jo')].map((o) => ownLooks(jo, [jo, o]).length)).toEqual([1, 2, 2]);
+  });
+  it('of pictures of two people that look alike, the one in most such pairs is the one to check', () => {
+    const at = (x: number, i: number) => { const m = Array(8).fill(0); m[0] = x; m[i] = Math.sqrt(1 - x * x); return m; }, v = (mean: number[]) => ({ event: 'e', at: 1, n: 3, mean }), base = (i: number) => { const m = Array(8).fill(0); m[i] = 1; return m; };
+    const jo: Person = { id: 'jo', name: 'Jo', visits: [v(base(1))], looks: [v(at(0.5, 2)), v(at(0.5, 3)), v(base(7))] }, al: Person = { id: 'al', name: 'Al', visits: [v(base(4))], looks: [v(at(0.5, 5))] };
+    const bad: Person = { id: 'bad', name: 'Bo', visits: [v(base(6))], looks: [v(base(0))] };
+    expect([...culprits([jo, al, bad])]).toEqual([[bad.looks![0], { off: 3, like: expect.toSatisfy((l: string[]) => [...l].sort().join() === 'al,jo') }]]);
+    expect(culprits([jo, al, { ...bad, name: null }]).size).toBe(0);
+    // Without it everything of theirs counts again.
+    expect([ownLooks(jo, [jo, al, bad]).length, ownLooks(jo, [jo, al]).length]).toEqual([1, 3]);
+    // Someone with no clear visit switches nothing off: only their own picture is left out.
+    expect([...culprits([{ ...jo, looks: [] }, { id: 'n', name: 'Ny', visits: [], looks: [v(base(1))] }]).values()]).toEqual([{ off: 0, like: ['jo'] }]);
   });
   it('is ready from the first visit, while all of them agree and not while someone else looks alike', () => {
     expect(notReady(person('Sam', A, READY - 1), [])).toEqual({ more: 1 });
@@ -80,12 +91,13 @@ describe('the book', () => {
   const dir = mkdtempSync(join(tmpdir(), 'porch-people-t-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   function book(sub: string, anchors: BookDeps['anchors'] = [], quality = (t: Uint8Array) => t[0] / 255) {
-    const docs = new Map<string, any>(), files = new Set<string>(), moved: string[][] = [], tray = new Map<string, any>(), tags: Record<string, string[]> = {}, last: { jpg: Buffer } = { jpg: Buffer.alloc(0) };
-    const make = () => new PeopleBook({ dir: join(dir, sub), anchors, log: () => {}, quality: async (q) => quality(q), save: async (id, d) => docs.set(id, { ...docs.get(id), ...d }), drop: async (id) => docs.delete(id),
+    const docs = new Map<string, any>(), files = new Set<string>(), moved: string[][] = [], tray = new Map<string, any>(), tags: Record<string, string[]> = {}, pictures = new Map<string, any>(), single = new Map<string, Buffer>(), last: { jpg: Buffer } = { jpg: Buffer.alloc(0) };
+    const make = () => new PeopleBook({ show: async (id, d, fresh) => { pictures.set(id, { ...pictures.get(id), ...d, ...(fresh ? { to: null } : {}) }); }, unshow: async (id) => { pictures.delete(id); }, untag: async (e, id) => { tags[e] = (tags[e] ?? []).filter((x) => x !== id); },
+      dir: join(dir, sub), anchors, log: () => {}, quality: async (q) => quality(q), save: async (id, d) => docs.set(id, { ...docs.get(id), ...d }), drop: async (id) => docs.delete(id),
       tag: async (e, ids) => { tags[e] = [...new Set([...tags[e] ?? [], ...ids])]; }, ask: async (id, d) => { tray.set(id, d); }, asked: async (id) => { tray.delete(id); },
       rate: async (id, d) => { tray.set(id, { ...tray.get(id), ...d }); },
-      moved: async (a, b) => { moved.push([a, b]); }, upload: async (p, j) => { expect(j.length).toBeGreaterThan(100); files.add(p); last.jpg = j; }, remove: async (p) => files.delete(p) });
-    return { b: make(), docs, files, moved, tray, tags, last, again: make };
+      moved: async (a, b) => { moved.push([a, b]); for (const e of Object.keys(tags)) tags[e] = [...new Set(tags[e].map((x) => (x === a ? b : x)))]; }, upload: async (p, j) => { expect(j.length).toBeGreaterThan(100); if (p.startsWith('people/pic-')) { single.set(p, j); return; } files.add(p); last.jpg = j; }, remove: async (p) => files.delete(p) || single.delete(p) });
+    return { b: make(), pictures, single, docs, files, moved, tray, tags, last, again: make };
   }
   /** How bright each picture of a strip is. */
   const greys = (jpg: Buffer) => { const out = spawnSync(ffmpegPath(), ['-loglevel', 'error', '-i', '-', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { input: jpg }).stdout, w = out.length / 160; return Array.from({ length: w / 160 }, (_, i) => Math.round(out[80 * w + i * 160 + 80] / 10) * 10); };
@@ -219,6 +231,62 @@ describe('the book', () => {
     t.last.jpg = Buffer.alloc(0);
     await t.again().tidy(DAY);
     expect([asked, t.last.jpg.length]).toEqual([2, 0]);
+  });
+  it('every learned picture is shown as itself, also the second one from a clip', async () => {
+    const t = book('each', [{ name: 'Jo', face: A }]);
+    await t.b.learn('e1', 0, shade(200));
+    await t.b.learn('e2', DAY, [...clip(hard(A, C), 2).map((p) => ({ ...p, tile: new Uint8Array(160 * 160 * 3).fill(100) })), ...clip(hard(A, B), 2, 700).map((p) => ({ ...p, tile: new Uint8Array(160 * 160 * 3).fill(50) }))]);
+    const jo = t.b.people[0].id;
+    for (const id of [...t.tray.keys()]) await t.b.sort(id, jo);
+    expect([...t.pictures.values()].map((d) => [d.person, d.event, greys(t.single.get(d.pic)!)[0]]).sort((a, b) => b[2] - a[2])).toEqual([[jo, 'e1', 200], [jo, 'e2', 100], [jo, 'e2', 50]]);
+  });
+  it('a picture given to the wrong person moves, with the name on that visit; the last one takes its person along', async () => {
+    const t = book('move', [{ name: 'Jo', face: A }, { name: 'Al', face: B }]);
+    await t.b.learn('e1', 0, clip(A)); await t.b.learn('e2', DAY, clip(B));
+    await t.b.learn('e3', 2 * DAY, clip(C));
+    const id = (n: string) => t.b.people.find((p) => p.name === n)!.id, jo = id('Jo'), al = id('Al');
+    await t.b.sort([...t.tray.keys()][0], jo);   // nothing like Jo: only a look, and wrong
+    const [pic] = [...t.pictures].find(([, d]) => d.event === 'e3')!;
+    expect([t.pictures.get(pic).person, t.tags.e3]).toEqual([jo, [jo]]);
+    t.pictures.get(pic).to = 'new';
+    await t.b.move(pic, 'new', 'Kim');
+    const kim = id('Kim');
+    expect([t.pictures.get(pic), t.tags.e3]).toMatchObject([{ person: kim, to: null }, [kim]]);
+    expect(t.b.people.map((p) => [p.name, p.visits.length, p.looks?.length ?? 0])).toEqual([['Jo', 1, 0], ['Al', 1, 0], ['Kim', 1, 0]]);   // clear, so it counts as a visit again
+    expect([t.docs.get(kim).visits, t.pictures.size, t.single.size]).toEqual([1, 3, 3]);
+    // To somebody gone, to the same person: it stays, and can be moved again.
+    for (const to of ['nobody', kim]) { t.pictures.get(pic).to = to; await t.b.move(pic, to); expect(t.pictures.get(pic)).toMatchObject({ person: kim, to: null }); }
+    await t.b.move(pic, al);
+    expect([t.docs.has(kim), t.b.people.map((p) => p.name), t.tags.e3]).toEqual([false, ['Jo', 'Al'], [al]]);
+    await t.b.move(pic, 'no'); await t.b.move(pic, 'no');
+    expect([t.pictures.size, t.single.size, readdirSync(join(dir, 'move')).filter((f) => f.endsWith('.rgb')).length, t.tags.e3]).toEqual([2, 2, 2, [al]]);
+    // The same after a restart: nothing is sent again.
+    const b = t.again(); t.pictures.clear(); await b.tidy(3 * DAY);
+    expect(t.pictures.size).toBe(0);
+  });
+  it('points at the picture that keeps good ones from being used, until it is moved or kept', async () => {
+    const t = book('check'), twin = face(), u = (f: number[]) => { const k = Math.hypot(...f); return f.map((x) => x / k); }, mix = (f: number[]) => u(f).map((x, i) => x + u(twin)[i]);
+    const v = (event: string, f: number[]) => ({ event, at: 0, n: 3, mean: f });
+    t.b.people.push({ id: 'jo', name: 'Jo', visits: [v('a', A)], looks: [v('b', mix(A)), v('c', mix(A))].map((x, i) => ({ ...x, id: `jo${i}` })) }, { id: 'al', name: 'Al', visits: [v('d', B)], looks: [{ ...v('e', twin), id: 'bad' }] });
+    for (const p of t.b.people) p.visits[0].id = `${p.id}-v`;
+    await t.b.tidy(1);
+    expect([t.pictures.get('bad'), t.pictures.get('jo0')]).toMatchObject([{ off: 2, like: ['jo'] }, { off: 0, like: [] }]);
+    expect(t.b.grown('Jo', A).length).toBe(1);
+    await t.b.move('bad', 'keep');
+    expect(t.pictures.get('bad')).toMatchObject({ person: 'al', off: 0, like: [], to: null });
+    expect(t.b.grown('Jo', A).length).toBe(1);   // kept is no reason to trust a look-alike
+    await t.b.move('bad', 'no');
+    expect(t.b.grown('Jo', A).length).toBe(3);
+  });
+  it('pictures from before each had a file keep theirs', async () => {
+    const t = book('old', [{ name: 'Jo', face: A }]);
+    await t.b.learn('e1', 0, shade(200));
+    const d = join(dir, 'old'), f = join(d, 'people.json'), j = JSON.parse(readFileSync(f, 'utf8')), [v] = j.people[0].visits;
+    writeFileSync(join(d, `${j.people[0].id}-e1.rgb`), readFileSync(join(d, `${v.id}.rgb`))); rmSync(join(d, `${v.id}.rgb`));
+    delete v.id; delete j.shown; writeFileSync(f, JSON.stringify(j)); t.pictures.clear();
+    await t.again().tidy(DAY);
+    const [[id, p]] = [...t.pictures];
+    expect([greys(t.single.get(p.pic)!)[0], readdirSync(d).filter((x) => x.endsWith('.rgb'))]).toEqual([200, [`${id}.rgb`]]);
   });
 });
 

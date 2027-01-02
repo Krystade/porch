@@ -318,6 +318,16 @@ describe('people and access times', () => {
     await assertFails(uploadBytes(ref(household().storage(), 'people/y.jpg'), new Uint8Array([1])));
     for (const c of [stranger(), visitor()]) { await assertFails(getDoc(doc(c.firestore(), 'people/p1'))); await assertFails(getBytes(ref(c.storage(), 'people/x.jpg'))); await assertFails(getDoc(doc(c.firestore(), 'access/a1'))); await assertFails(setDoc(doc(c.firestore(), 'access/a1'), a)); }
   });
+  it('a member moves a learned picture, or takes it back; not who it is now or how good, and nobody outside', async () => {
+    await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'pictures/f1'), { person: 'p1', score: 0.5, at: 1, event: 'e', pic: 'people/pic-f1.jpg', off: 0, like: [], to: null }));
+    const db = household().firestore();
+    await assertSucceeds(getDoc(doc(db, 'pictures/f1')));
+    for (const x of [{ to: 'p2' }, { to: 'new', name: 'Kim' }, { to: null }, { to: 'no' }, { to: 'keep' }]) await assertSucceeds(setDoc(doc(db, 'pictures/f1'), x, { merge: true }));
+    for (const x of [{ to: 5 }, { to: 'x'.repeat(41) }, { to: 'new', name: 'x'.repeat(41) }, { person: 'p2' }, { off: 9 }, { pic: 'x' }]) await assertFails(setDoc(doc(db, 'pictures/f1'), x, { merge: true }));
+    await assertFails(setDoc(doc(db, 'pictures/f2'), { to: 'p1' }));
+    await assertFails(deleteDoc(doc(db, 'pictures/f1')));
+    for (const c of [stranger(), visitor()]) { await assertFails(getDoc(doc(c.firestore(), 'pictures/f1'))); await assertFails(setDoc(doc(c.firestore(), 'pictures/f1'), { to: 'p2' }, { merge: true })); }
+  });
   it('a member says who a face is, or takes it back; nothing else about it, and nobody outside', async () => {
     await env.withSecurityRulesDisabled((c) => setDoc(doc(c.firestore(), 'faces/f1'), { at: 1, event: 'e', pic: 'people/face-f1.jpg', guess: null, n: 2, to: null }));
     const db = household().firestore();
