@@ -1,11 +1,13 @@
 // Synthetic faces: random directions, with a little noise per picture. No real person's numbers.
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { allowedNow, covers, readAccess, type AccessTime } from '../src/access.ts';
 import { PeopleBook, type BookDeps } from '../src/people-book.ts';
 import { cosine } from '../src/faces.ts';
+import { ffmpegPath } from '../src/ffmpeg.ts';
 import { KEEP_DAYS, READY, addVisit, countVisits, group, notReady, ownLooks, profileOf, sameAs, sift, tracks, type Person, type Pic } from '../src/people.ts';
 import { AGAIN_MS, DoorDecision } from '../src/residents.ts';
 
@@ -77,14 +79,17 @@ it('an unnamed group that looks like someone on file is them; two named people n
 describe('the book', () => {
   const dir = mkdtempSync(join(tmpdir(), 'porch-people-t-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
-  function book(sub: string, anchors: BookDeps['anchors'] = []) {
-    const docs = new Map<string, any>(), files = new Set<string>(), moved: string[][] = [], tray = new Map<string, any>(), tags: Record<string, string[]> = {};
-    const make = () => new PeopleBook({ dir: join(dir, sub), anchors, log: () => {}, save: async (id, d) => docs.set(id, { ...docs.get(id), ...d }), drop: async (id) => docs.delete(id),
+  function book(sub: string, anchors: BookDeps['anchors'] = [], quality = (t: Uint8Array) => t[0] / 255) {
+    const docs = new Map<string, any>(), files = new Set<string>(), moved: string[][] = [], tray = new Map<string, any>(), tags: Record<string, string[]> = {}, last: { jpg: Buffer } = { jpg: Buffer.alloc(0) };
+    const make = () => new PeopleBook({ dir: join(dir, sub), anchors, log: () => {}, quality: async (q) => quality(q), save: async (id, d) => docs.set(id, { ...docs.get(id), ...d }), drop: async (id) => docs.delete(id),
       tag: async (e, ids) => { tags[e] = [...new Set([...tags[e] ?? [], ...ids])]; }, ask: async (id, d) => { tray.set(id, d); }, asked: async (id) => { tray.delete(id); },
       rate: async (id, d) => { tray.set(id, { ...tray.get(id), ...d }); },
-      moved: async (a, b) => { moved.push([a, b]); }, upload: async (p, j) => { expect(j.length).toBeGreaterThan(100); files.add(p); }, remove: async (p) => files.delete(p) });
-    return { b: make(), docs, files, moved, tray, tags, again: make };
+      moved: async (a, b) => { moved.push([a, b]); }, upload: async (p, j) => { expect(j.length).toBeGreaterThan(100); files.add(p); last.jpg = j; }, remove: async (p) => files.delete(p) });
+    return { b: make(), docs, files, moved, tray, tags, last, again: make };
   }
+  /** How bright each picture of a strip is. */
+  const greys = (jpg: Buffer) => { const out = spawnSync(ffmpegPath(), ['-loglevel', 'error', '-i', '-', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { input: jpg }).stdout, w = out.length / 160; return Array.from({ length: w / 160 }, (_, i) => Math.round(out[80 * w + i * 160 + 80] / 10) * 10); };
+  const shade = (v: number, n = 4) => clip(A, n).map((p) => ({ ...p, tile: new Uint8Array(160 * 160 * 3).fill(v) }));
   it('someone new waits to be sorted, as one picture however often they come; a name sticks through later visits and a restart', async () => {
     const t = book('a');
     await t.b.learn('e1', 0, clip(A));
@@ -193,6 +198,27 @@ describe('the book', () => {
     expect([t.b.people, t.tray.size, t.files.size]).toEqual([[], 0, 0]);
     expect(readdirSync(join(dir, 'd')).filter((f) => f.endsWith('.rgb'))).toEqual([]);
     expect(existsSync(join(dir, 'd', 'people.json'))).toBe(true);
+  });
+  it('shows the best picture first, one of each visit before a second, and keeps it when worse ones come', async () => {
+    const t = book('best', [{ name: 'Jo', face: A }]);
+    await t.b.learn('e1', 0, shade(100));
+    await t.b.learn('e2', DAY, [...shade(40, 2), ...shade(200, 2)]);
+    expect(greys(t.last.jpg)).toEqual([200, 100, 200, 100]);
+    await t.b.learn('e3', 2 * DAY, shade(20));
+    expect(greys(t.last.jpg)).toEqual([200, 100, 20, 200, 100, 20]);
+  });
+  it('makes the strips from before again, once, and works out each picture once', async () => {
+    let asked = 0;
+    const t = book('redo', [{ name: 'Jo', face: A }], (q) => { asked++; return q[0] / 255; });
+    await t.b.learn('e1', 0, shade(100));
+    const f = join(dir, 'redo', 'people.json'), { quality: _, strips: __, ...old } = JSON.parse(readFileSync(f, 'utf8'));
+    writeFileSync(f, JSON.stringify(old));
+    asked = 0; t.last.jpg = Buffer.alloc(0);
+    await t.again().tidy(DAY);
+    expect([asked, greys(t.last.jpg)]).toEqual([2, [100, 100]]);
+    t.last.jpg = Buffer.alloc(0);
+    await t.again().tidy(DAY);
+    expect([asked, t.last.jpg.length]).toEqual([2, 0]);
   });
 });
 

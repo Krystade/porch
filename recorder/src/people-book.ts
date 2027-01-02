@@ -3,16 +3,19 @@ import { keepListening } from './listening.ts';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { type FaceEngine, TEMPLATE, cosine, similarity, warp } from './faces.ts';
+import { basename, join } from 'node:path';
+import { type FaceEngine, cosine } from './faces.ts';
 import { ffmpegPath } from './ffmpeg.ts';
 import { frames } from './frames.ts';
 import { writeAtomic } from './ops.ts';
 import { type Person, type Pic, type Visit, CLEAR_W, KEEP_DAYS, addLook, addSorted, addVisit, countVisits, expired, group, guess, likeness, lookAlikes, merge, newId, notReady, ownLooks, profileOf, sameAs, sift } from './people.ts';
 import { FieldValue } from 'firebase-admin/firestore';
+import { TILE, portrait, tileOf } from './portrait.ts';
 import type { EventDoc, Store } from './store.ts';
 
-const TILE = 160, STRIP = 6, MIN_W = 40;
+const STRIP = 6, MIN_W = 40;
+/** Raise it to have everyone's strip made again. 2: best picture first (it used to be the newest). */
+const STRIPS = 2;
 /** After a face is dropped on someone, this long to undo it in the app. */
 export const UNDO_MS = 12_000;
 /** Same as web/src/colors.ts. */
@@ -37,6 +40,8 @@ export interface BookDeps {
   moved: (from: string, to: string) => Promise<unknown>;
   upload: (path: string, jpg: Buffer) => Promise<unknown>;
   remove: (path: string) => Promise<unknown>;
+  /** How good a saved picture is to show (portrait.ts). */
+  quality: (tile: Uint8Array) => Promise<number>;
   log: (m: string) => void;
 }
 export class PeopleBook {
@@ -47,14 +52,17 @@ export class PeopleBook {
   private tray: Record<string, Tile> = {};
   private pics: Record<string, string> = {};
   private told = new Set<string>();
+  /** Quality of the saved pictures, by tile file. */
+  private quality: Record<string, number[]> = {};
+  private strips = 0;
   private file: string;
   constructor(private d: BookDeps) {
     mkdirSync(d.dir, { recursive: true });
     this.file = join(d.dir, 'people.json');
-    if (existsSync(this.file)) ({ people: this.people, done: this.done, pics: this.pics, sifted: this.sifted = {}, tray: this.tray = {} } = JSON.parse(readFileSync(this.file, 'utf8')));
+    if (existsSync(this.file)) ({ people: this.people, done: this.done, pics: this.pics, sifted: this.sifted = {}, tray: this.tray = {}, quality: this.quality = {}, strips: this.strips = 0 } = JSON.parse(readFileSync(this.file, 'utf8')));
     for (const id of Object.keys(this.pics)) this.told.add(id);
   }
-  private keep() { writeAtomic(this.file, JSON.stringify({ people: this.people, done: this.done, pics: this.pics, sifted: this.sifted, tray: this.tray })); }
+  private keep() { writeAtomic(this.file, JSON.stringify({ people: this.people, done: this.done, pics: this.pics, sifted: this.sifted, tray: this.tray, quality: this.quality, strips: this.strips })); }
   private tiles(id: string, event: string) { return join(this.d.dir, `${id}-${event}.rgb`); }
   knows(event: string) { return event in this.sifted; }
 
@@ -66,7 +74,9 @@ export class PeopleBook {
     for (const g of before ? [] : group(pics.filter((s) => s.w >= CLEAR_W), this.people, this.d.anchors)) {
       const p = g.person ?? (g.name ? this.people.find((x) => x.name === g.name) : undefined) ?? { id: newId(), name: g.name, visits: [] };
       if (!this.people.includes(p)) this.people.push(p);
-      const best = [...g.pics].sort((a, b) => cosine(b.v, g.mean) - cosine(a.v, g.mean)).slice(0, 2);
+      const like = [...g.pics].sort((a, b) => cosine(b.v, g.mean) - cosine(a.v, g.mean)).slice(0, 6), good = new Map<object, number>();
+      for (const s of like) good.set(s, cosine(s.v, g.mean) + await this.d.quality(s.tile).catch(() => 0));
+      const best = like.sort((a, b) => good.get(b)! - good.get(a)!).slice(0, 2);
       addVisit(p, { event, at, n: g.pics.length, mean: [...g.mean] });
       writeFileSync(this.tiles(p.id, event), Buffer.concat(best.map((s) => s.tile)));
       changed.add(p);
@@ -182,11 +192,20 @@ export class PeopleBook {
     if (old && old !== this.pics[p.id]) await this.d.remove(old).catch(() => {});
     this.keep();
   }
+  /** The best picture first: it is the one shown next to the name. From as many visits as there are. */
   private async strip(p: Person): Promise<Buffer | null> {
-    const each = [...p.visits.slice(-STRIP).reverse(), ...(p.looks ?? []).slice(-STRIP).reverse()].filter((v, i, l) => l.findIndex((x) => x.event === v.event) === i).map((v) => { const f = this.tiles(p.id, v.event); return existsSync(f) ? readFileSync(f) : Buffer.alloc(0); });
-    const size = TILE * TILE * 3, all: Buffer[] = [];
-    for (const k of [0, 1]) for (const b of each) if (b.length >= (k + 1) * size && all.length < STRIP) all.push(b.subarray(k * size, (k + 1) * size));
-    return all.length ? this.jpeg(all) : null;
+    const size = TILE * TILE * 3, face = profileOf(p.visits.length ? p : { ...p, visits: p.looks ?? [] }), all: { jpg: Buffer; score: number; second: boolean }[] = [], seen = new Set<string>();
+    for (const v of [...p.visits, ...p.looks ?? []]) {
+      const f = this.tiles(p.id, v.event), key = basename(f);
+      if (seen.has(v.event) || !existsSync(f)) continue;
+      seen.add(v.event);
+      const b = readFileSync(f), n = Math.floor(b.length / size), cut = (k: number) => b.subarray(k * size, (k + 1) * size);
+      if (this.quality[key]?.length !== n) { const q: number[] = []; for (let k = 0; k < n; k++) q.push(+(await this.d.quality(cut(k)).catch(() => 0)).toFixed(3)); this.quality[key] = q; }
+      const like = cosine(v.mean, face);
+      this.quality[key].map((q, k) => ({ jpg: cut(k), score: like + q, second: false })).sort((a, b) => b.score - a.score).forEach((x, i) => all.push({ ...x, second: i > 0 }));
+    }
+    all.sort((a, b) => +a.second - +b.second || b.score - a.score);
+    return all.length ? this.jpeg(all.slice(0, STRIP).map((x) => x.jpg)) : null;
   }
   private jpeg(all: Buffer[]): Promise<Buffer> {
     const w = all.length * TILE, out = Buffer.alloc(w * TILE * 3);
@@ -221,7 +240,10 @@ export class PeopleBook {
     for (const p of this.people.filter((x) => expired(x, now))) await this.forget(p.id);
     for (const [id, t] of Object.entries(this.tray)) if (t.at < now - KEEP_DAYS * 86_400_000) await this.sortedOut(id);
     for (const p of await this.join()) if (this.people.includes(p)) await this.tell(p);
-    await this.tellNamed();
+    const redo = this.strips !== STRIPS;
+    for (const p of this.people) if (p.name) await this.tell(p, redo);
+    this.strips = STRIPS;
+    for (const k of Object.keys(this.quality)) if (!existsSync(join(this.d.dir, k))) delete this.quality[k];
     await this.askGroups();
     for (const l of [this.done, this.sifted]) for (const [e, at] of Object.entries(l)) if (at < now - (KEEP_DAYS + 5) * 86_400_000) delete l[e];
     this.keep();
@@ -259,8 +281,10 @@ export class PeopleBook {
 /** Watches for saved clips and for changes made in the app. `busy`: the door needs the processor now. */
 export function servePeople(store: Store, engine: FaceEngine, o: { dir: string; anchors: BookDeps['anchors']; busy: () => boolean; log: (m: string) => void }) {
   const { db } = store, { log } = o;
+  const quiet = async () => { while (o.busy()) await new Promise((r) => setTimeout(r, 1000)); };
   const book = new PeopleBook({
     dir: o.dir, anchors: o.anchors, log,
+    quality: async (tile) => { await quiet(); return portrait(engine, tile); },
     save: (id, d) => db.doc(`people/${id}`).set(d, { merge: true }),
     drop: (id) => db.doc(`people/${id}`).delete(),
     tag: (event, ids) => db.doc(`events/${event}`).update({ people: FieldValue.arrayUnion(...ids) }),
@@ -277,14 +301,14 @@ export function servePeople(store: Store, engine: FaceEngine, o: { dir: string; 
   const next = (what: string, f: () => Promise<unknown>) => { turn = turn.then(f).catch((e) => log(`people, ${what}: ${(e as Error).message}`)); };
   const look = async (e: EventDoc & { id: string }) => {
     if (book.knows(e.id)) return;
-    const file = join(tmpdir(), `porch-people-${process.pid}-${e.id}.mp4`), seen: Pic[] = [], k = TILE / 112;
+    const file = join(tmpdir(), `porch-people-${process.pid}-${e.id}.mp4`), seen: Pic[] = [];
     let n = 0;
     try {
       writeFileSync(file, await store.download(e.clip!));
       for await (const f of frames(file, { fps: 2 })) {
-        while (o.busy()) await new Promise((r) => setTimeout(r, 1000));
+        await quiet();
         const t = n++ / 2;
-        for (const face of await engine.detect(f)) if (face.w >= MIN_W) seen.push({ t, x: face.x, y: face.y, w: face.w, h: face.h, score: face.score, v: await engine.embed(f, face), tile: warp(f, similarity(face.marks, TEMPLATE.map(([x, y]) => [(x * 0.7 + 17) * k, (y * 0.7 + 17) * k])), TILE) });
+        for (const face of await engine.detect(f)) if (face.w >= MIN_W) seen.push({ t, x: face.x, y: face.y, w: face.w, h: face.h, score: face.score, v: await engine.embed(f, face), tile: tileOf(f, face.marks) });
       }
     } finally { rmSync(file, { force: true, maxRetries: 5, retryDelay: 200 }); }
     await book.learn(e.id, e.at, seen, e.names);
