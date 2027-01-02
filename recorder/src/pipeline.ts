@@ -1,7 +1,7 @@
 // Each ring/motion → event doc → push → 30 s clip (+ snapshot) → Storage. Events on a camera while its clip is
 // still recording join that clip: motion then a ring becomes one "ring" event (and the ring still pushes).
 // A visit heard about late (Ring unreachable, or the recorder off) gets a row and, with Ring's plan, Ring's own clip.
-import { mkdirSync, rmSync, existsSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CameraEvent, CameraSource, EventKind } from './camera.ts';
 import { type Device, type Store, type EventDoc, isAlreadyExists } from './store.ts';
@@ -11,6 +11,7 @@ import { LEFT_CELLS, type NearDoor, lineOf } from './near-door.ts';
 import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 import { retry } from './ops.ts';
+import { doorClip } from './own-clip.ts';
 import { compare, inspect, keep } from './rehearsal.ts';
 import { Stays } from './stay.ts';
 import { HOLD_MS, NOBODY, type Who, quietList, verdict } from './quiet.ts';
@@ -41,6 +42,8 @@ export interface RecorderOptions {
   doorBusy?: () => boolean;
   /** How long the door watcher gets to say so once a visit starts (ms). */
   doorFirstMs?: number;
+  /** Where the door watcher leaves its own video of such a visit, and how long to wait for it once it's done there (ms). */
+  doorClips?: string; doorClipMs?: number;
   /** Asked once per visit Ring records: record it through Porch as well, to compare. */
   rehearse?: () => boolean;
   /** Delays (ms after the visit started) at which to fetch the camera service's analysis. */
@@ -517,12 +520,25 @@ export class Recorder {
   private async ownRecording(cam: CameraSource, at: number, file: string): Promise<string> {
     const busy = this.o.doorBusy ?? (() => false), from = this.now();
     if (this.o.doorBusy) await sleep(this.o.doorFirstMs ?? 1500);
+    let hungUp = busy();
+    const late = (began: number) => `called ${((began - at) / 1000).toFixed(1)} s after the start`;
+    let note = 'never started';
+    const record = async () => { const began = this.now(); await cam.record(file, this.clipSeconds, () => (hungUp ||= busy())); note = late(began); };
+    if (!hungUp) await record();
+    if (!hungUp) return note;
+    // The door watcher saves what it sees, which has the person coming in; its file appears when that call ends or is full.
+    const take = () => { const f = this.o.doorClips ? doorClip(this.o.doorClips, at) : null; if (f) { copyFileSync(f, file); rmSync(f, { force: true }); } return !!f; };
     while (busy() && this.now() - from < 3 * 60_000) await sleep(200);
+    for (const end = this.now() + (this.o.doorClipMs ?? 6000); ;) {
+      if (take()) return 'saved by the door unlock';
+      if (this.now() >= end) break;
+      await sleep(200);
+    }
+    if (note !== 'never started') return `${note}, gave way to the door unlock`;
     if (busy()) return 'never started, the door unlock had the video';
-    const began = this.now();
-    let gaveWay = false;
-    await cam.record(file, this.clipSeconds, () => (gaveWay ||= busy()));
-    return `called ${((began - at) / 1000).toFixed(1)} s after the start${gaveWay ? ', gave way to the door unlock' : ''}`;
+    hungUp = false;
+    await record();
+    return hungUp ? `${note}, gave way to the door unlock` : note;
   }
   /** Beside Ring's recording of the same visit, which stays the one people see. */
   private rehearse(cam: CameraSource, id: string, at: number, ring: Promise<string | null>) {
@@ -547,7 +563,7 @@ export class Recorder {
         ? this.waitCloud(cam, e, a.kind, raw).then((d) => { cloudDur = d; return null; }, (err: Error) => err)
         : this.ownRecording(cam, e.at, raw).then(async (note) => {
             this.log(`recording ${a.id}: ${note}`);
-            if (/gave way/.test(note) && existsSync(raw)) cloudDur = Math.round((await inspect(raw)).seconds);
+            if (/door unlock/.test(note) && existsSync(raw)) cloudDur = Math.round((await inspect(raw)).seconds);
             return existsSync(raw) ? null : new Error(note);
           }, (err: Error) => err);
       if (cloud && this.o.rehearse?.()) this.rehearse(cam, a.id, e.at, rec.then((err) => (err || !existsSync(raw) ? null : keep(raw, join(this.o.tmpDir, 'rehearsal', a.id)))));

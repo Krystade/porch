@@ -19,6 +19,7 @@ import { ffmpegPath } from './ffmpeg.ts';
 import { type View, facesIn } from './hall.ts';
 import { keepListening } from './listening.ts';
 import { LiveVideo } from './live-video.ts';
+import { DOOR_CLIP_S, type Saving, dropOldDoorClips, saveCall } from './own-clip.ts';
 import { LINES, NearWatch, lineOf, small } from './near-door.ts';
 import { fileLog, guardProcess, readSaved, singleInstance, startOrExit, writeAtomic } from './ops.ts';
 import { servePeople } from './people-book.ts';
@@ -170,7 +171,7 @@ async function look(why: string, since: number, ms = LOOK_MS, w: Want = { unlock
     // A call that drops while the door is unlocked is made again.
     // The button in Porch can start another wait at any point, hence the outer loop.
     while (after && !after.done) {
-      while (!after.done && Date.now() < after.until) if (!await watch('the door to lock again', Date.now(), after.until - Date.now()) || !(saw = true)) await new Promise((r) => setTimeout(r, 2000));
+      while (!after.done && Date.now() < after.until) if (!await watch(RELOCK, Date.now(), after.until - Date.now()) || !(saw = true)) await new Promise((r) => setTimeout(r, 2000));
       if (after.done) continue;
       after.done = true;
       await lock.notLocking().catch((e) => log(`${(e as Error).message}`));
@@ -185,12 +186,13 @@ async function look(why: string, since: number, ms = LOOK_MS, w: Want = { unlock
   return saw;
 }
 
+const RELOCK = 'the door to lock again';
 /** One video call. False when it ended without a single picture. Before an unlock `want` says when it ends, not `ms`. */
 async function watch(why: string, since: number, ms: number): Promise<boolean> {
   const took = () => `${((Date.now() - since) / 1000).toFixed(1)} s`;
   log(`looking (${why})`);
   let first: Float32Array | null = null;   // the door is still locked, so shut
-  let call: any = null, video: LiveVideo | null = null, timer: NodeJS.Timeout | undefined, ask: NodeJS.Timeout | undefined, seen = 0;
+  let call: any = null, video: LiveVideo | null = null, timer: NodeJS.Timeout | undefined, ask: NodeJS.Timeout | undefined, seen = 0, saving: Saving | null = null;
   near = new NearWatch(); whom = new WhoWatch();
   try {
     let newest: View | null = null, viewed = 0, busy = false, checked = 0, faces = 0, best = -1, done = false, lost = 0, told = 0, faceAt = 0, stopped = false, lineAt = 0;
@@ -280,9 +282,15 @@ async function watch(why: string, since: number, ms: number): Promise<boolean> {
     const ended = new Promise<void>((r) => call.onCallEnded.subscribe(() => r()));
     timer = after ? setTimeout(() => call.stop(), ms) : setInterval(() => { if (over()) { clearInterval(timer); heard = want.asks; stopped = true; call.stop(); } }, 250);
     video.attach(call);
+    // Also kept as the visit's clip: a second call just to record it would slow this one down.
+    try {
+      if (why !== RELOCK) { dropOldDoorClips(paths.doorClips); saving = saveCall(call, join(paths.doorClips, `${Date.now()}.mp4`), DOOR_CLIP_S, log); }
+    } catch (e) { log(`own clip: ${(e as Error).message}`); }
     // Nothing shows until a full picture arrives; if the opening one is lost, the library only asks again every 4 s.
     if (!seen) ask = setInterval(() => call.requestKeyFrame(), 500);
     await ended;
+    // The recorder makes its own of a visit that was never about the door.
+    if (!want.unlock && !after) saving?.drop();
     if (!stopped) heard = want.asks;
     log(`stopped after ${took()}: ${seen} pictures, ${checked} checked, ${faces} faces${faces ? `, best match ${best.toFixed(2)}` : ''}, ${video.order.recovered} late packets saved, ${video.order.lost} lost, reach ${near.reach.toFixed(2)}${done || !want.unlock || after ? '' : ', would NOT have unlocked'}`);
   } catch (e) { log(`doorbell video failed: ${(e as Error).message}`); }

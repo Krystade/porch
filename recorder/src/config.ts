@@ -33,6 +33,8 @@ export const paths = {
   doorbellOffline: join(SECRETS, 'doorbell-offline.json'),
   log: join(SECRETS, 'recorder.log'),
   tmp: join(ROOT, 'clips'),
+  /** The door watcher's own video of visits that may unlock, for the recorder to pick up. */
+  doorClips: join(ROOT, 'clips', 'door'),
 };
 export interface Config {
   projectId: string; bucket: string; appUrl: string;

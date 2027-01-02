@@ -75,7 +75,7 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
   watchMode();
   let atDoor = false;
   const shut: Float32Array[] = existsSync(paths.shutViews) ? JSON.parse(readFileSync(paths.shutViews, 'utf8')).map((v: number[]) => Float32Array.from(v)) : [];
-  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode, nearDoor: (clip) => nearDoor(clip, shut), doorBusy: () => atDoor, rehearse: () => takeRehearsal(paths.rehearse),
+  const rec = new Recorder(store, pusher, { tmpDir: paths.tmp, clipSeconds: cfg.clipSeconds ?? 30, appUrl: cfg.appUrl, log, onSaved, mode: () => mode, nearDoor: (clip) => nearDoor(clip, shut), doorBusy: () => atDoor, doorClips: paths.doorClips, rehearse: () => takeRehearsal(paths.rehearse),
     listen: listener(join(import.meta.dirname, '..', '.models'), log) });
   busy = () => rec.busy;
   // What the door watcher sees on the live video, long before the clip is there.

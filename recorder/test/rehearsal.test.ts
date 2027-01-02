@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -20,12 +20,12 @@ test('reads length, freezes, damage and sound from what ffmpeg says', () => {
   expect(readLook('').sound).toBe(null);
 });
 
-const own = (busy: () => boolean) => {
+const own = (busy: () => boolean, doorClips?: string) => {
   const calls: number[] = []; let hungUp = 0;
   const cam = { record: async (_f: string, _s: number, stop: () => boolean) => { calls.push(Date.now()); for (let i = 0; i < 20; i++) { if (stop()) { hungUp++; return; } await new Promise((r) => setTimeout(r, 10)); } } } as unknown as CameraSource;
-  const rec = new Recorder({} as never, {} as never, { tmpDir: mkdtempSync(join(tmpdir(), 'porch-reh-')), doorBusy: busy, doorFirstMs: 20 });
-  const at = Date.now();
-  return { at, calls, hung: () => hungUp, done: (rec as unknown as { ownRecording(c: CameraSource, at: number, f: string): Promise<string> }).ownRecording(cam, at, 'x.mp4') };
+  const rec = new Recorder({} as never, {} as never, { tmpDir: mkdtempSync(join(tmpdir(), 'porch-reh-')), doorBusy: busy, doorFirstMs: 20, doorClips, doorClipMs: 100 });
+  const at = Date.now(), file = join(mkdtempSync(join(tmpdir(), 'porch-reh-')), 'x.mp4');
+  return { at, calls, file, hung: () => hungUp, done: (rec as unknown as { ownRecording(c: CameraSource, at: number, f: string): Promise<string> }).ownRecording(cam, at, file) };
 };
 test('a recording waits while the door unlock has the video', async () => {
   let busy = false;
@@ -36,8 +36,18 @@ test('a recording waits while the door unlock has the video', async () => {
   expect(o.calls[0] - o.at).toBeGreaterThanOrEqual(110);
 });
 test('a recording hangs up when the door unlock starts', async () => {
-  let busy = false; setTimeout(() => { busy = true; }, 60);
+  let busy = false; setTimeout(() => { busy = true; }, 60); setTimeout(() => { busy = false; }, 150);
   const o = own(() => busy);
   expect(await o.done).toMatch(/gave way to the door unlock/);
   expect(o.hung()).toBe(1);
+});
+test("an unlock visit gets the door watcher's own video, and it is taken only once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'porch-door-'));
+  let busy = true;
+  setTimeout(() => { writeFileSync(join(dir, `${Date.now()}.mp4`), 'the arrival'); busy = false; }, 100);
+  const o = own(() => busy, dir);
+  expect(await o.done).toBe('saved by the door unlock');
+  expect(o.calls).toHaveLength(0);
+  expect(readFileSync(o.file, 'utf8')).toBe('the arrival');
+  expect(readdirSync(dir)).toEqual([]);
 });

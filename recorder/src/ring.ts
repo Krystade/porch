@@ -6,6 +6,7 @@ import { ffmpegPath, isFfmpegNoise } from './ffmpeg.ts';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { type Log, minutes, rateLimited, readSaved, writeAtomic } from './ops.ts';
+import { type ClipCall, saveCall } from './own-clip.ts';
 import { sameVisit } from './pipeline.ts';
 import type { RecorderStatus } from './store.ts';
 
@@ -102,7 +103,7 @@ export class RingCameraSource implements CameraSource {
   link?: RingLink;
   /** Last seen value of Ring's had_subscription on a real (non live-view) event. */
   plan = false;
-  constructor(private cam: RingCamera) {}
+  constructor(private cam: RingCamera, private log: Log = () => {}) {}
   get id() { return String(this.cam.id); }
   get name() { return this.cam.name; }
   onEvent(cb: (e: CameraEvent) => void) {
@@ -167,11 +168,10 @@ export class RingCameraSource implements CameraSource {
     const call = await this.liveCall(), end = Date.now() + (seconds + 20) * 1000;
     let over = false;
     call.onCallEnded.subscribe(() => { over = true; });
-    try {
-      await call.startTranscoding({ output: ['-t', String(seconds), file] });
-      while (!over && !stop() && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
-    } finally { call.stop(); }
-    await new Promise((r) => setTimeout(r, 1000));   // ffmpeg finishes the file after the call
+    const saving = saveCall(call as unknown as ClipCall, file, seconds, this.log);
+    void saving.done.then(() => { over = true; });
+    try { while (!over && !stop() && Date.now() < end) await new Promise((r) => setTimeout(r, 100)); }
+    finally { await saving.stop(); call.stop(); }
   }
   /** Ring's free analysis of the visit: person/package/vehicle/animal, Familiar Faces names, a one-line description. */
   async describe(kind: EventKind, at: number) {
@@ -295,7 +295,7 @@ export async function findDoorbells(api: RingApi, log: Log, link: RingLink): Pro
     cams.forEach((c) => log(`${c.name}: Ring plan ${c.plan ? "on — using Ring's own recordings" : "off — recording through Porch"}`));
   };
   try {
-    const cams = (await api.getCameras()).filter((c) => c.isDoorbot).map((c) => new RingCameraSource(c));
+    const cams = (await api.getCameras()).filter((c) => c.isDoorbot).map((c) => new RingCameraSource(c, log));
     cams.forEach((c) => { c.rest = rest; c.link = link; });
     await plans(cams);
     return { cams, raw: null };
@@ -313,7 +313,7 @@ export async function findDoorbells(api: RingApi, log: Log, link: RingLink): Pro
   for (const d of doorbells) {
     const settings = await rest.request({ url: `https://api.ring.com/devices/v1/devices/${d.id}/settings` }).catch(() => ({}));
     const cam = new RingCamera({ ...d, settings } as any, true, api.restClient, true);
-    const src = new RingCameraSource(cam);
+    const src = new RingCameraSource(cam, log);
     src.rest = rest; src.link = link;
     raw.push(cam); cams.push(src);
   }
