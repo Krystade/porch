@@ -11,6 +11,8 @@ import { TWO_VIEWS, type View, split } from './hall.ts';
 export interface Packet { header: { sequenceNumber: number; marker: boolean }; payload: Buffer }
 /** How long a missing packet holds the picture up. Asking for it again and getting it takes a round trip or two. */
 export const WAIT_MS = 250;
+/** Until the first picture shows, much longer: without all of it nothing shows until the next full one, 2 s later. */
+export const OPEN_WAIT_MS = 1500;
 const after = (a: number, b: number) => (a - b + 0x10000 + 0x8000) % 0x10000 - 0x8000;   // sequence numbers wrap at 65536
 
 /** Puts packets back in order. `lost` is how many were given up on just before the ones returned. */
@@ -18,7 +20,7 @@ export class Reorder {
   private next: number | null = null;
   private held = new Map<number, { p: Packet; at: number }>();
   recovered = 0; lost = 0;
-  constructor(private waitMs = WAIT_MS) {}
+  constructor(public waitMs = WAIT_MS) {}
   push(p: Packet, now: number): Packet[] {
     const n = p.header.sequenceNumber;
     this.next ??= n;
@@ -83,7 +85,7 @@ export interface Call {
 /** Every third picture: about 8 a second. */
 const EVERY = 3;
 export class LiveVideo {
-  readonly order = new Reorder();
+  readonly order = new Reorder(OPEN_WAIT_MS);
   private ff; private unpack = new Unpack(); private timer: NodeJS.Timeout | undefined; private asked = 0; private sub: { unsubscribe(): void } | null = null;
   constructor(onFrames: (f: View[]) => void, log: (m: string) => void) {
     const cut = new FrameCutter(FRAME, 2 * FRAME);
@@ -92,7 +94,7 @@ export class LiveVideo {
       '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-flush_packets', '1', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.ff.on('error', (e) => log(`ffmpeg: ${e.message}`));
     this.ff.stdin.on('error', () => { /* it stopped first */ });
-    this.ff.stdout.on('data', (b: Buffer) => { const got = cut.push(b); if (got.length) onFrames(got.map(split)); });
+    this.ff.stdout.on('data', (b: Buffer) => { const got = cut.push(b); if (got.length) { this.order.waitMs = WAIT_MS; onFrames(got.map(split)); } });
     let said = 0, sized = '';
     createInterface({ input: this.ff.stderr }).on('line', (l) => {
       const size = l.match(/\[info\].*Video: h264.*?, (\d{3,4}x\d{3,4})/)?.[1];

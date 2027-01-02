@@ -1,4 +1,5 @@
 // Real Ring doorbells through ring-client-api (unofficial; talks to Ring's own servers like the Ring app does).
+import './udp-room.ts';
 import { dirname, join } from 'node:path';
 import { RingApi, RingCamera, PushNotificationAction } from 'ring-client-api';
 import type { CameraEvent, CameraSource, EventKind } from './camera.ts';

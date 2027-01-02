@@ -3,6 +3,7 @@
 // ffmpeg starts is held for it, so the opening picture isn't lost either. It never ends the call, so the door watcher can
 // save the video it is checking for faces without risking the unlock.
 import { spawn } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -29,11 +30,20 @@ export function nextOf(p: Buffer): Buffer {
 const LATE_MS = 1500;
 /** ffmpeg needs this long to open its ports. Packets wait meanwhile. */
 const OPEN_MS = 500;
-const freePort = () => new Promise<number>((yes, no) => {
+const canBind = (port: number) => new Promise<boolean>((yes) => {
   const s = createSocket('udp4');
-  s.once('error', no);
-  s.bind(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => yes(port)); });
+  s.once('error', () => yes(false));
+  s.bind(port, '127.0.0.1', () => s.close(() => yes(true)));
 });
+/** Each stream also uses the port after its own. Picked at random: Windows hands out the next one in line, which another
+ * clip starting at the same moment would get too. */
+export async function freePort(): Promise<number> {
+  for (let n = 0; n < 50; n++) {
+    const p = 20_000 + 2 * randomInt(12_000);
+    if (await canBind(p) && await canBind(p + 1)) return p;
+  }
+  throw new Error('no free port');
+}
 /** The answer's audio and video parts, pointed at our own ports. */
 export function localSdp(sdp: string, audio: number, video: number): string {
   const parts = sdp.split('\nm=').slice(1).map((s) => `m=${s}`).join('\n');
@@ -97,7 +107,7 @@ export function saveCall(call: ClipCall, file: string, seconds: number, log: (m:
     answered = true;
     void (async () => {
       const a = await freePort(); let v = await freePort();
-      while (Math.abs(v - a) < 2) v = await freePort();   // each also uses the port after it
+      while (v === a) v = await freePort();
       if (over) return;
       ports = { a, v };
       mkdirSync(dirname(file), { recursive: true });

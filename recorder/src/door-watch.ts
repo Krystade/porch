@@ -3,6 +3,7 @@
 // door-trial.ts keeps this running, and starts it again for an update.
 //   npm -w recorder run door-trial    run it
 //   npm -w recorder run door-look     open the doorbell once for 8 s and time each step (no phone needed)
+import './udp-room.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RingApi } from 'ring-client-api';

@@ -5,25 +5,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, expect, test } from 'vitest';
 import { ffmpegPath } from '../src/ffmpeg.ts';
-import { doorClip, dropOldDoorClips, localSdp, saveCall } from '../src/own-clip.ts';
+import { doorClip, dropOldDoorClips, freePort, localSdp, saveCall } from '../src/own-clip.ts';
 import { inspect } from '../src/rehearsal.ts';
 
 interface P { header: { sequenceNumber: number; marker: boolean }; payload: Buffer; serialize(): Buffer; at: number }
 let video: P[] = [], audio: P[] = [], sdp = '';
-const listen = async () => { const s = createSocket('udp4'); await new Promise<void>((r) => s.bind(0, '127.0.0.1', r)); return s; };
+const listen = async () => { const port = await freePort(), s = createSocket('udp4'); await new Promise<void>((r) => s.bind(port, '127.0.0.1', r)); return s; };
 const packet = (b: Buffer, at: number): P => ({ header: { sequenceNumber: b.readUInt16BE(2), marker: !!(b[1] & 0x80) }, payload: b.subarray(12), serialize: () => b, at });
 /** Four seconds of moving picture and a tone, as the packets a call would bring. */
 beforeAll(async () => {
-  const v = await listen(), a = await listen(), began = Date.now();
+  const v = await listen(), a = await listen(), from = [await freePort(), await freePort()], began = Date.now();
+  // Its own ports too are ours to pick: left to itself ffmpeg gives up when the next one in line is taken.
+  const to = (s: typeof v, n: number) => `rtp://127.0.0.1:${s.address().port}?pkt_size=1200&localrtpport=${from[n]}&localrtcpport=${from[n] + 1}`;
   v.on('message', (b) => { if (b[1] !== 200) video.push(packet(Buffer.from(b), Date.now() - began)); });
   a.on('message', (b) => { if (b[1] !== 200) audio.push(packet(Buffer.from(b), Date.now() - began)); });
   const ff = spawn(ffmpegPath(), ['-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc2=s=640x640:r=30:d=4', '-re', '-f', 'lavfi', '-i', 'sine=440:d=4',
-    '-map', '0:v', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '120', '-bsf:v', 'dump_extra', '-f', 'rtp', `rtp://127.0.0.1:${v.address().port}?pkt_size=1200`,
-    '-map', '1:a', '-c:a', 'libopus', '-ac', '2', '-f', 'rtp', `rtp://127.0.0.1:${a.address().port}`], { windowsHide: true });
+    '-map', '0:v', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '120', '-bsf:v', 'dump_extra', '-f', 'rtp', to(v, 0),
+    '-map', '1:a', '-c:a', 'libopus', '-ac', '2', '-f', 'rtp', to(a, 1)], { windowsHide: true });
   ff.stdout.on('data', (d) => { sdp += d; });
   await new Promise((r) => ff.on('close', r));
   await new Promise((r) => setTimeout(r, 200));
   v.close(); a.close();
+  expect(video.length).toBeGreaterThan(100);
 }, 30_000);
 
 const feed = () => { const fs = new Set<(p: any) => void>(); return { subscribe: (f: (p: any) => void) => { fs.add(f); return { unsubscribe: () => fs.delete(f) }; }, send: (p: unknown) => fs.forEach((f) => f(p)) }; };
