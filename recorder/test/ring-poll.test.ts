@@ -5,7 +5,7 @@ import type { CameraEvent } from '../src/camera.ts';
 
 const cam = () => {
   let push: (n: any) => void = () => {};
-  const raw = { id: 7, name: 'Front Door', onNewNotification: { subscribe: (cb: any) => { push = cb; } } } as any;
+  const raw = { id: 7, name: 'Front Door', data: {}, updateData(d: any) { this.data = d; }, onNewNotification: { subscribe: (cb: any) => { push = cb; } } } as any;
   const src = new RingCameraSource(raw);
   const got: CameraEvent[] = [];
   src.onEvent((e) => got.push(e));

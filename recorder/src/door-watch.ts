@@ -382,11 +382,12 @@ void (async () => {
 // And again once Ring has the doorbell back, so the app doesn't keep saying there is no video.
 let lost = cam.offline;
 if (lost) log('Ring says the doorbell is offline');
-setInterval(() => {
+setInterval(async () => {
+  await cam.refresh().catch(() => {});   // no answer: as it was
   const off = cam.offline;
   if (off !== lost) { log(off ? 'Ring says the doorbell is offline' : 'the doorbell is back'); if (!off) void checkVideo('a check now the doorbell is back'); }
   lost = off;
-}, 30_000);
+}, 60_000);
 // Keeps the SmartRent sign-in alive between arrivals, and says so if it dies.
 let warned = false;
 const keep = async () => {

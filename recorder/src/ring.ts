@@ -218,13 +218,18 @@ export class RingCameraSource implements CameraSource {
     const h = await this.cam.getHealth() as { wifi_name?: string; latest_signal_strength?: number; updated_at?: string } | undefined;
     return `${this.cam.data.alerts?.connection ?? 'unknown'}, Wi-Fi ${h?.wifi_name ?? '?'} at ${h?.latest_signal_strength ?? '?'} dBm, as of ${h?.updated_at ?? '?'}`;
   }
+  /** Reads the doorbell again from the same device list ring.com uses (works for shared users too). The library does this
+   * itself only for doorbells it found by location; for a shared user "offline" stayed as it was at the start. */
+  async refresh() {
+    const { devices } = await this.get<{ devices: any[] }>('https://api.ring.com/device_info/v3/devices', 'device health');
+    const d = devices.find((x) => String(x.id) === this.id);
+    if (d) this.cam.updateData({ ...this.cam.data, ...d, settings: this.cam.data.settings });
+    return d;
+  }
   async health() {
-    // The library reads the device list again every two minutes.
+    const h = this.rest ? (await this.refresh())?.health : null;
     const base = { ...(this.cam.model === 'Unknown Model' ? {} : { model: this.cam.model }), offline: this.cam.isOffline };
     if (this.rest) {
-      // Fresh numbers every heartbeat from the same device list ring.com uses (works for shared users too).
-      const { devices } = await this.get<{ devices: any[] }>('https://api.ring.com/device_info/v3/devices', 'device health');
-      const h = devices.find((x) => String(x.id) === this.id)?.health;
       if (h) return { ...base, battery: h.battery_present ? h.battery_percentage ?? null : null,
         wired: !h.battery_present || !!h.ac_power || !!h.ext_power_state, wifi: h.rssi ?? null };
     }
