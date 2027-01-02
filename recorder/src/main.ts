@@ -1,7 +1,8 @@
 // The always-on recorder: Ring doorbells → Porch. The Scheduled Task "PorchRecorder" (install-task.ps1) keeps it running,
 // hidden, from startup, signed in or not (recorder-keep.ts). New code: npm -w recorder run recorder-update
 import { BatteryWatch } from './battery.ts';
-import { OfflineWatch } from './doorbell-offline.ts';
+import type { CameraHealth } from './camera.ts';
+import { OfflineWatch, SEEN_MS } from './doorbell-offline.ts';
 import { join } from 'node:path';
 import { loadConfig, paths, type Config } from './config.ts';
 import { Store } from './store.ts';
@@ -98,10 +99,14 @@ async function run(store: Store, cfg: Config, { cams, link, watch }: RingSetup) 
     return pusher.notify({ kind: 'battery', title: off ? 'The doorbell is offline' : 'The doorbell is back online', body: off ? `Since about ${t}. No rings, clips or face unlock until it's back on the Wi-Fi.` : `It was gone since about ${t}.`, url: cfg.appUrl ?? '/porch/', tag: 'doorbell-offline' });
   });
   noteNetwork();
+  let lastVisit = Math.max(0, ...(await store.eventsBetween(Date.now() - SEEN_MS, Date.now()).catch(() => [])).map((e) => e.at));
+  cams[0]?.onEvent((e) => { lastVisit = Math.max(lastVisit, e.at); });
   const beat = async () => {
-    const cameras = await Promise.all(cams.map(async (c) => ({ id: c.id, name: c.name, ...(await c.health().catch(() => ({}))) })));
+    const cameras: ({ id: string; name: string } & CameraHealth)[] = await Promise.all(cams.map(async (c) => ({ id: c.id, name: c.name, ...(await c.health().catch(() => ({}))) })));
+    const says = cameras[0]?.offline;
+    if (says) cameras[0].offline = doorbellOffline.really(says, lastVisit);
     void doorbellBattery.see((cameras[0] as { battery?: number | null } | undefined)?.battery).catch((e) => log(`doorbell battery: ${(e as Error).message}`));
-    void doorbellOffline.see((cameras[0] as { offline?: boolean } | undefined)?.offline).catch((e) => log(`doorbell offline: ${(e as Error).message}`));
+    void doorbellOffline.see(says, lastVisit).catch((e) => log(`doorbell offline: ${(e as Error).message}`));
     await store.heartbeat({ cameras, pid: process.pid, startedAt, ...link.status(live) });
   };
   const heartbeat = () => beat().catch((e) => { beatFailed('beat', `heartbeat failed: ${(e as Error).message}`); });
