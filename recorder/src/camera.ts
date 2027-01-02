@@ -10,8 +10,8 @@ export interface CameraSource {
   name: string;
   onEvent(cb: (e: CameraEvent) => void): void;
   snapshot(e?: CameraEvent): Promise<Buffer | null>;
-  /** Records `seconds` of video + audio into an mp4 at `file`. */
-  record(file: string, seconds: number): Promise<void>;
+  /** Records `seconds` of video + audio into an mp4 at `file`. Hangs up as soon as `stop` says so, keeping what it has. */
+  record(file: string, seconds: number, stop?: () => boolean): Promise<void>;
   health(): Promise<CameraHealth>;
   /** Rings/motion the camera's own service logged after `since` (for visits missed while the recorder was off). */
   /** The camera service's own analysis of a visit (null until it's ready). */

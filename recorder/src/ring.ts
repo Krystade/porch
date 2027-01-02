@@ -162,7 +162,17 @@ export class RingCameraSource implements CameraSource {
     }
     catch { return null; }   // battery cameras refuse snapshots while streaming or too often; the clip still records
   }
-  record(file: string, seconds: number) { return this.cam.recordToFile(file, seconds); }
+  /** The library's own recordToFile never ends when no video comes (ffmpeg counts video, not time) and can't be stopped. */
+  async record(file: string, seconds: number, stop: () => boolean = () => false) {
+    const call = await this.liveCall(), end = Date.now() + (seconds + 20) * 1000;
+    let over = false;
+    call.onCallEnded.subscribe(() => { over = true; });
+    try {
+      await call.startTranscoding({ output: ['-t', String(seconds), file] });
+      while (!over && !stop() && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+    } finally { call.stop(); }
+    await new Promise((r) => setTimeout(r, 1000));   // ffmpeg finishes the file after the call
+  }
   /** Ring's free analysis of the visit: person/package/vehicle/animal, Familiar Faces names, a one-line description. */
   async describe(kind: EventKind, at: number) {
     if (!this.rest) return null;

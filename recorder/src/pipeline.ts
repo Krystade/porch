@@ -11,6 +11,7 @@ import { LEFT_CELLS, type NearDoor, lineOf } from './near-door.ts';
 import { unusualness, LEARN_DAYS, DAY } from './unusual.ts';
 import { faststart, runFfmpeg } from './ffmpeg.ts';
 import { retry } from './ops.ts';
+import { compare, inspect, keep } from './rehearsal.ts';
 import { Stays } from './stay.ts';
 import { HOLD_MS, NOBODY, type Who, quietList, verdict } from './quiet.ts';
 
@@ -36,6 +37,12 @@ export interface RecorderOptions {
   /** Downloads a URL to a file (tests swap it). */
   fetchFile?: (url: string, file: string) => Promise<void>;
   packageCheckMs?: number;
+  /** The door watcher needs the doorbell's video to let someone in: a recording waits, or hangs up, for that. */
+  doorBusy?: () => boolean;
+  /** How long the door watcher gets to say so once a visit starts (ms). */
+  doorFirstMs?: number;
+  /** Asked once per visit Ring records: record it through Porch as well, to compare. */
+  rehearse?: () => boolean;
   /** Delays (ms after the visit started) at which to fetch the camera service's analysis. */
   describeAt?: number[]; clipSeconds?: number; tmpDir: string; appUrl?: string; log?: (m: string) => void; now?: () => number;
   /** Called with the bytes each finished event added to Storage (the budget check runs off it). */
@@ -506,6 +513,27 @@ export class Recorder {
     }
   }
 
+  /** Records through Porch without ever holding up the door unlock. Says how that went. */
+  private async ownRecording(cam: CameraSource, at: number, file: string): Promise<string> {
+    const busy = this.o.doorBusy ?? (() => false), from = this.now();
+    if (this.o.doorBusy) await sleep(this.o.doorFirstMs ?? 1500);
+    while (busy() && this.now() - from < 3 * 60_000) await sleep(200);
+    if (busy()) return 'never started, the door unlock had the video';
+    const began = this.now();
+    let gaveWay = false;
+    await cam.record(file, this.clipSeconds, () => (gaveWay ||= busy()));
+    return `called ${((began - at) / 1000).toFixed(1)} s after the start${gaveWay ? ', gave way to the door unlock' : ''}`;
+  }
+  /** Beside Ring's recording of the same visit, which stays the one people see. */
+  private rehearse(cam: CameraSource, id: string, at: number, ring: Promise<string | null>) {
+    const dir = join(this.o.tmpDir, 'rehearsal', id), file = join(dir, 'porch.mp4');
+    mkdirSync(dir, { recursive: true });
+    this.fetching++;
+    const own = this.ownRecording(cam, at, file).then((note) => ({ file, note }), (err: Error) => ({ file, note: `failed: ${err.message}` }));
+    void compare(dir, ring, own).then((r) => this.log(`rehearsal ${id}: ${r}`), (err) => this.log(`rehearsal ${id} failed: ${(err as Error).message}`))
+      .finally(() => { this.fetching--; });
+  }
+
   private async capture(cam: CameraSource, e: CameraEvent, a: Active) {
     const dir = join(this.o.tmpDir, a.id);
     mkdirSync(dir, { recursive: true });
@@ -514,10 +542,15 @@ export class Recorder {
       // With Ring's plan/trial active, Ring records the whole visit with pre-roll: fetch that instead of streaming
       // our own (no extra battery, no late start). Otherwise the stream starts first: every second it waits is lost.
       const cloud = !!cam.cloudRecording?.() && !!cam.cloudClip;
-      let cloudDur: number | null = null;
+      let cloudDur: number | null = null;   // when it isn't the usual length
       const rec = cloud
         ? this.waitCloud(cam, e, a.kind, raw).then((d) => { cloudDur = d; return null; }, (err: Error) => err)
-        : cam.record(raw, this.clipSeconds).then(() => null, (err: Error) => err);
+        : this.ownRecording(cam, e.at, raw).then(async (note) => {
+            this.log(`recording ${a.id}: ${note}`);
+            if (/gave way/.test(note) && existsSync(raw)) cloudDur = Math.round((await inspect(raw)).seconds);
+            return existsSync(raw) ? null : new Error(note);
+          }, (err: Error) => err);
+      if (cloud && this.o.rehearse?.()) this.rehearse(cam, a.id, e.at, rec.then((err) => (err || !existsSync(raw) ? null : keep(raw, join(this.o.tmpDir, 'rehearsal', a.id)))));
       const snap = await cam.snapshot(e).catch(() => null);
       let snapshot: string | null = null, bytes = 0;
       if (snap && snap.length) bytes += snap.length;
